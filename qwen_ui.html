@@ -260,9 +260,15 @@
   .msg.user .content:empty { display: none; }
   .read-note, .skills-note { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
   .skills-note .sk { color: var(--text2); }
-  #preview-overlay .modal { width: 760px; max-height: calc(100vh - 60px); display: flex; flex-direction: column; }
+  #preview-overlay .modal { width: 760px; max-height: calc(100vh - 40px); display: flex; flex-direction: column; overflow: hidden; }
+  #preview-overlay .modal-actions { flex: none; }
+  #preview-text { min-height: 0; }
   #preview-text { overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; color: var(--text2); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0; }
-  #skills-overlay .modal { width: 720px; max-height: calc(100vh - 60px); display: flex; flex-direction: column; }
+  #skills-overlay .modal { width: 720px; max-height: calc(100vh - 40px); display: flex; flex-direction: column; overflow: hidden; }
+  #skills-overlay .modal-actions { flex: none; margin-top: 12px; }
+  #skill-form { overflow: auto; min-height: 0; flex: 0 1 auto; }
+  #skills-body { flex: 1 1 auto; min-height: 60px; }
+  #skills-overlay.form-open #skills-body { flex: 0 1 30%; }
   .skills-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .skills-head h2 { margin: 0; }
   .skills-sub { font-size: 12.5px; color: var(--muted); margin: 6px 0 12px; }
@@ -327,6 +333,14 @@
   .role-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
   .attach { width: auto; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
 
+  @media (max-width: 980px) {
+    #sidebar { width: 210px; min-width: 210px; }
+    #topbar { padding: 0 10px; gap: 6px; }
+    #topbar .title { display: none; }
+    #model-select { max-width: 170px; }
+    .top-btn { padding: 0 6px; }
+    .top-actions { margin-left: auto; }
+  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
   }
@@ -493,6 +507,29 @@
   <p>Модель выгружена из видеопамяти. Это окно можно закрыть.</p>
 </div>
 
+<div class="overlay" id="preview-overlay">
+  <div class="modal">
+    <h2 id="preview-title">Файл</h2>
+    <div class="skills-sub" id="preview-meta"></div>
+    <pre id="preview-text"></pre>
+    <div class="modal-actions"><button type="button" class="top-btn" id="preview-close">Закрыть</button></div>
+  </div>
+</div>
+<div class="overlay" id="skills-overlay">
+  <div class="modal">
+    <div class="skills-head"><h2>Навыки</h2><label class="switch"><input type="checkbox" id="skills-auto"> Автоподбор</label></div>
+    <div class="skills-sub">При автоподборе под каждый запрос сами включаются 1–2 подходящих навыка. Закреплённые работают всегда. Применённые навыки видны под ответом.</div>
+    <div id="skills-body"></div>
+    <div id="skill-form" style="display:none">
+      <label for="sk-title">Название</label><input type="text" id="sk-title">
+      <label for="sk-cat">Категория</label><input type="text" id="sk-cat" placeholder="Свои навыки">
+      <label for="sk-desc">Для чего нужен</label><input type="text" id="sk-desc">
+      <label for="sk-trig">Слова-триггеры через запятую</label><input type="text" id="sk-trig">
+      <label for="sk-content">Инструкция для модели</label><textarea id="sk-content"></textarea>
+    </div>
+    <div class="modal-actions"><button type="button" class="top-btn" id="skill-new">+ Новый навык</button><button type="button" class="top-btn" id="skill-save" style="display:none">Сохранить навык</button><button type="button" class="top-btn" id="skills-close">Закрыть</button></div>
+  </div>
+</div>
 <script>
 (function () {
   "use strict";
@@ -1236,7 +1273,7 @@
       send({ editIndex: idx, text: v });
     });
     ta.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); const v = ta.value.trim(); if (v) send({ editIndex: idx, text: v }); }
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); const v = ta.value.trim(); const em2 = currentChat && currentChat.messages[idx]; if (v || (em2 && em2.attachments && em2.attachments.length)) send({ editIndex: idx, text: v }); }
       if (e.key === "Escape") renderChat();
     });
   }
@@ -1367,7 +1404,7 @@
     $("skills-overlay").classList.add("show");
   }
   $("btn-skills").addEventListener("click", openSkills);
-  $("skills-close").addEventListener("click", () => { $("skills-overlay").classList.remove("show"); $("skill-form").style.display = "none"; $("skill-save").style.display = "none"; });
+  $("skills-close").addEventListener("click", () => { $("skills-overlay").classList.remove("show"); $("skill-form").style.display = "none"; $("skills-overlay").classList.remove("form-open"); $("skill-save").style.display = "none"; });
   $("skills-overlay").addEventListener("click", (e) => { if (e.target === $("skills-overlay")) $("skills-overlay").classList.remove("show"); });
   $("skills-auto").addEventListener("change", () => skillsApi({ action: "auto", auto_skills: $("skills-auto").checked }).catch(() => toast("Не удалось сохранить")));
   $("skills-body").addEventListener("change", (e) => {
@@ -1386,7 +1423,7 @@
       editingSkill = sk.name;
       $("sk-title").value = sk.title || ""; $("sk-cat").value = sk.category || ""; $("sk-desc").value = sk.description || "";
       $("sk-trig").value = (sk.triggers || []).join(", "); $("sk-content").value = sk.content || "";
-      $("skill-form").style.display = ""; $("skill-save").style.display = "";
+      $("skill-form").style.display = ""; $("skills-overlay").classList.add("form-open"); $("skill-save").style.display = "";
       $("skill-form").scrollIntoView({ block: "nearest" });
     }
   });
@@ -1394,7 +1431,7 @@
     editingSkill = null;
     ["sk-title", "sk-cat", "sk-desc", "sk-trig", "sk-content"].forEach(id => $(id).value = "");
     $("sk-cat").value = "Свои навыки";
-    $("skill-form").style.display = ""; $("skill-save").style.display = "";
+    $("skill-form").style.display = ""; $("skills-overlay").classList.add("form-open"); $("skill-save").style.display = "";
     $("sk-title").focus();
   });
   $("skill-save").addEventListener("click", async () => {
@@ -1404,7 +1441,7 @@
     if (editingSkill) p.name = editingSkill;
     try {
       await skillsApi(p);
-      $("skill-form").style.display = "none"; $("skill-save").style.display = "none";
+      $("skill-form").style.display = "none"; $("skills-overlay").classList.remove("form-open"); $("skill-save").style.display = "none";
     } catch (e) { toast("Не удалось сохранить навык"); }
   });
 
@@ -1421,28 +1458,5 @@
   })();
 })();
 </script>
-<div class="overlay" id="preview-overlay">
-  <div class="modal">
-    <h2 id="preview-title">Файл</h2>
-    <div class="skills-sub" id="preview-meta"></div>
-    <pre id="preview-text"></pre>
-    <div class="modal-actions"><button type="button" class="top-btn" id="preview-close">Закрыть</button></div>
-  </div>
-</div>
-<div class="overlay" id="skills-overlay">
-  <div class="modal">
-    <div class="skills-head"><h2>Навыки</h2><label class="switch"><input type="checkbox" id="skills-auto"> Автоподбор</label></div>
-    <div class="skills-sub">При автоподборе под каждый запрос сами включаются 1–2 подходящих навыка. Закреплённые работают всегда. Применённые навыки видны под ответом.</div>
-    <div id="skills-body"></div>
-    <div id="skill-form" style="display:none">
-      <label for="sk-title">Название</label><input type="text" id="sk-title">
-      <label for="sk-cat">Категория</label><input type="text" id="sk-cat" placeholder="Свои навыки">
-      <label for="sk-desc">Для чего нужен</label><input type="text" id="sk-desc">
-      <label for="sk-trig">Слова-триггеры через запятую</label><input type="text" id="sk-trig">
-      <label for="sk-content">Инструкция для модели</label><textarea id="sk-content"></textarea>
-    </div>
-    <div class="modal-actions"><button type="button" class="top-btn" id="skill-new">+ Новый навык</button><button type="button" class="top-btn" id="skill-save" style="display:none">Сохранить навык</button><button type="button" class="top-btn" id="skills-close">Закрыть</button></div>
-  </div>
-</div>
 </body>
 </html>

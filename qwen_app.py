@@ -42,7 +42,7 @@ def _models_dir_env():
 def clean_model_path():
     """Чистая Qwen3-4B-Instruct-2507.
 
-    Порядок поиска: QWEN_MODEL_PATH, ./model-src, ./models/Qwen3-4B-Instruct-2507,
+    Порядок поиска: QWEN_MODEL_PATH, ./models/Qwen3-4B-Instruct-2507, ./model-src,
     QWEN_MODELS_DIR/Qwen3-4B-Instruct-2507, сама папка QWEN_MODELS_DIR.
     Все пути относительные или задаются переменными окружения.
     """
@@ -50,8 +50,9 @@ def clean_model_path():
     candidates = []
     if env:
         candidates.append(env)
-    candidates.append(os.path.join(BASE_DIR, "model-src"))
+    # Копия рядом с приложением (./models) проверяется первой: model-src может быть ссылкой на медленный внешний диск
     candidates.append(os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507"))
+    candidates.append(os.path.join(BASE_DIR, "model-src"))
     extra = _models_dir_env()
     if extra:
         candidates.append(os.path.join(extra, "Qwen3-4B-Instruct-2507"))
@@ -71,6 +72,9 @@ def discover_models():
     def add(mid, label, path):
         key = os.path.normcase(os.path.abspath(path)) if path else mid
         if key in seen:
+            return
+        # одна и та же модель может лежать в двух папках (model-src и models/...) — в списке она нужна один раз
+        if mid in ("clean", "heretic") and any(it["id"] == mid for it in items):
             return
         seen.add(key)
         items.append({
@@ -313,6 +317,7 @@ state_lock = threading.Lock()
 gen_lock = threading.Lock()
 stop_event = threading.Event()
 generating = {"chat_id": None}
+_pending_gen = {"n": 0}  # запросы, которые готовят генерацию (в т.ч. пробуждение модели)
 model_lock = threading.RLock()
 last_activity = {"t": time.time()}
 NO_TRAY = False
@@ -409,7 +414,7 @@ def unload_model():
     global tok, model
     import gc
     with model_lock:
-        if gen_lock.locked():
+        if gen_lock.locked() or generating.get("chat_id") or _pending_gen["n"] > 0:
             return False, "Модель сейчас отвечает"
         with state_lock:
             st = state["status"]
@@ -465,7 +470,7 @@ def switch_model(mid):
     if not target or not target["available"]:
         return False, "Модель не найдена: " + str(mid), 404
     with model_lock:
-        if gen_lock.locked():
+        if gen_lock.locked() or _pending_gen["n"] > 0:
             return False, "Модель сейчас отвечает", 409
         with state_lock:
             st = state["status"]
@@ -3142,6 +3147,17 @@ def probe_existing():
         return False
 
 
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    """Не пишет traceback, когда браузер закрывает keep-alive соединение (WinError 10054 и т.п.)."""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        e = sys.exc_info()[1]
+        if isinstance(e, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError)):
+            return
+        log("Ошибка обработки запроса:\n" + traceback.format_exc())
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "QwenChat/1.0"
     protocol_version = "HTTP/1.1"
@@ -3537,19 +3553,34 @@ class Handler(BaseHTTPRequestHandler):
         regenerate = bool(body.get("regenerate"))
         edit_index = body.get("edit_index")
         new_atts = resolve_attachments(body.get("attachments"))
-        if not text and not regenerate and not new_atts:
+        if not text and not regenerate and not new_atts and edit_index is None:
             self._send(400, {"error": "Пустое сообщение"})
             return
         touch()
-        with state_lock:
-            st = state["status"]
-        if st != "ready" or model is None:
-            if st == "loading" and model is None and state.get("load_seconds") is None and False:
-                pass
-            if not ensure_loaded():
-                self._send(503, {"error": state["message"] if state["status"] == "error" else "Модель не успела загрузиться"})
+        # Резервируем генерацию до пробуждения модели, чтобы переключение/выгрузка не выгрузили её на полпути
+        with model_lock:
+            if gen_lock.locked() or _pending_gen["n"] > 0:
+                self._send(409, {"error": "Модель уже отвечает"})
                 return
-        if not gen_lock.acquire(blocking=False):
+            _pending_gen["n"] += 1
+        acquired = False
+        reserved = True
+        try:
+            with state_lock:
+                st = state["status"]
+            if st != "ready" or model is None:
+                if not ensure_loaded():
+                    self._send(503, {"error": state["message"] if state["status"] == "error" else "Модель не успела загрузиться"})
+                    return
+            acquired = gen_lock.acquire(blocking=False)
+            with model_lock:
+                _pending_gen["n"] -= 1
+                reserved = False
+        finally:
+            if reserved:
+                with model_lock:
+                    _pending_gen["n"] -= 1
+        if not acquired:
             self._send(409, {"error": "Модель уже отвечает"})
             return
         try:
@@ -3569,6 +3600,9 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(400, {"error": "Это сообщение нельзя изменить"})
                         return
                     kept_atts = list(msgs[ei].get("attachments") or [])
+                    if not text and not kept_atts and not new_atts:
+                        self._send(400, {"error": "Пустое сообщение"})
+                        return
                     del msgs[ei:]
                     um = {"role": "user", "content": text, "ts": now_iso()}
                     merged = kept_atts + [a for a in new_atts if all(a["id"] != k.get("id") for k in kept_atts)]
@@ -3946,7 +3980,7 @@ def main():
         return
 
     try:
-        srv = ThreadingHTTPServer((HOST, PORT), Handler)
+        srv = QuietThreadingHTTPServer((HOST, PORT), Handler)
     except OSError:
         if probe_existing():
             log("Приложение уже запущено — открываю окно")
