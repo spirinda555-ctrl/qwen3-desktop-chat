@@ -1,8 +1,45 @@
+<div align="center">
+
 # Qwen3-4B Desktop Chat
 
-Локальное десктопное приложение чата для **Qwen3-4B-Instruct-2507** на Windows (и Linux) — полностью автономное, с поддержкой сверхбыстрого движка **llama.cpp (GGUF)** и **Hugging Face Transformers**, автоадаптацией под любую видеокарту или CPU, веб-поиском, проектами, подсветкой кода и озвучкой ответов.
+**Локальный ИИ-чат для Qwen3-4B: быстрый llama.cpp (GGUF), автоподстройка под любую видеокарту, работа без интернета.**
 
-![Интерфейс Qwen3-4B Desktop Chat](docs/preview.png)
+[![Windows / Linux](https://img.shields.io/badge/Windows%20%2F%20Linux-0078D4?logo=windows&logoColor=white)](#быстрый-старт-в-1-клик-windows)
+[![llama.cpp + Transformers](https://img.shields.io/badge/llama.cpp%20%2B%20Transformers-4B5563)](#что-умеет-приложение)
+[![CUDA / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#автоадаптация-под-видеокарты)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+<img src="docs/preview.png" alt="Интерфейс Qwen3-4B Desktop Chat: проекты, подсветка кода, поиск в сети и индикатор VRAM" width="960">
+
+</div>
+
+<details>
+<summary><b>English</b></summary>
+
+### Overview
+
+Qwen3-4B Desktop Chat is a local desktop chat app for **Qwen3-4B-Instruct-2507**. It runs fully offline on your own PC and opens in a browser app window. Two engines are available: fast **llama.cpp (GGUF)** and **Hugging Face Transformers**. On startup the app detects your hardware (NVIDIA CUDA, AMD/Intel Vulkan, or CPU only), picks GPU layers, context size and precision, and falls back to GPU+CPU or CPU instead of crashing when memory runs out. A live VRAM indicator warns you when video memory is almost full.
+
+Also included: web search without API keys, projects with a knowledge base, offline code highlighting with HTML/SVG/Mermaid preview, text-to-speech for answers, voice input, 17 built-in skills, and reading of DOCX, XLSX, PPTX, PDF, ZIP, CSV, code and image files.
+
+### Quick Start (Windows)
+
+1. Download the repository (**Code → Download ZIP**, then unzip) or run `git clone https://github.com/spirinda555-ctrl/qwen3-desktop-chat.git`.
+2. Run **`setup.bat`**. It detects your GPU, downloads the matching `llama-server` build (CUDA / Vulkan / CPU), downloads `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` into `models/`, creates `.venv` and adds a desktop shortcut. Python 3.11+ is required.
+3. Start the app from the **Qwen3-4B Chat** shortcut or with `run-chat-app.bat`.
+
+Manual start:
+
+```bash
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+python qwen_app.py
+```
+
+</details>
+
+Локальное десктопное приложение чата для **Qwen3-4B-Instruct-2507** на Windows (и Linux) — полностью автономное, с поддержкой сверхбыстрого движка **llama.cpp (GGUF)** и **Hugging Face Transformers**, автоадаптацией под любую видеокарту или CPU, веб-поиском, проектами, подсветкой кода и озвучкой ответов.
 
 ## Что умеет приложение
 
@@ -58,6 +95,7 @@ setup.bat            # Установщик в 1 клик с автоопред�
 run-chat-app.bat     # Быстрый запуск приложения
 launch_qwen_app.vbs  # Тихий запуск без консольного окна
 skills/              # 17 встроенных навыков (Markdown с триггерами)
+docs/preview.png     # Скриншот интерфейса
 models/              # Локальные модели (.gguf и/или HF-папки, не хранятся в git)
 llama-bin/           # Бинарник llama-server (не хранится в git)
 ```
