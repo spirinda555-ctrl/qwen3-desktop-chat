@@ -433,6 +433,32 @@
   .vram-warn-stats{background:rgba(220,38,38,.08);border:1px solid rgba(220,38,38,.28);color:var(--text);border-radius:10px;padding:10px 12px;margin:10px 0 14px;font-size:13px;line-height:1.5}
   .vram-warn-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 
+
+  /* Model manager, Vision thumbnails & Updater */
+  #models-overlay .modal{width:min(640px,94vw);max-height:88vh;overflow-y:auto}
+  .model-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 14px}
+  .model-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
+  .model-card-info{min-width:0;flex:1}
+  .model-card-title{font-size:13.5px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .model-card-desc{font-size:12px;color:var(--muted);margin-top:2px;line-height:1.4}
+  .model-card-meta{font-size:11.5px;color:var(--muted);margin-top:4px}
+  .badge-vision{font-size:10.5px;font-weight:600;padding:1px 6px;border-radius:999px;background:rgba(97,92,237,.14);color:var(--accent)}
+  .badge-done{font-size:11px;font-weight:600;color:#059669}
+  .custom-dl-row{display:flex;gap:8px;margin:6px 0 14px}
+  .custom-dl-row input{flex:1;margin:0}
+  .dl-box{display:none;background:rgba(97,92,237,.07);border:1px solid rgba(97,92,237,.28);border-radius:10px;padding:10px 12px;margin:8px 0 12px}
+  .dl-box.show{display:block}
+  .dl-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;font-weight:500;margin-bottom:6px}
+  .dl-bar{height:6px;border-radius:99px;background:var(--border);overflow:hidden;margin-bottom:6px}
+  .dl-bar-fill{height:100%;width:0%;background:var(--accent);transition:width .2s}
+  .dl-meta{display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--muted)}
+  .att-thumb{width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex-shrink:0}
+  .msg-img-thumb{max-width:220px;max-height:160px;object-fit:cover;border-radius:8px;border:1px solid var(--border);display:block;margin-bottom:6px;cursor:pointer}
+  .update-box{background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin:8px 0 10px;font-size:12.5px}
+  .update-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .update-status{margin-top:6px;font-size:12px;color:var(--muted);line-height:1.4}
+  .update-actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+
 </style>
 </head>
 <body>
@@ -467,6 +493,7 @@
 <main id="main">
   <div id="topbar"><div class="title" id="chat-title">Новый чат</div><div class="meta" id="top-meta"></div><div class="top-actions">
     <select id="model-select" title="Выбрать модель" aria-label="Модель"></select>
+    <button class="top-btn" id="btn-models" title="Скачать или удалить GGUF-модели">Модели</button>
     <button class="top-btn" id="btn-role" title="Сменить роль модели: выбрать пресет или свой системный промпт">Сменить роль</button>
     <button class="top-btn" id="btn-clear" title="Удалить все сообщения текущего чата">Очистить чат</button>
     <button class="top-btn" id="btn-skills" title="Навыки модели: автоподбор, включение и закрепление">Навыки</button>
@@ -561,6 +588,17 @@
       </div>
     </div>
     <div class="hw-box" id="set-hw-info">Определяю железо...</div>
+    <div class="update-box" id="update-box">
+      <div class="update-row">
+        <span>Версия приложения: <strong id="app-version-label">v1.0.0</strong></span>
+        <button type="button" class="btn" id="btn-check-update">Проверить обновления</button>
+      </div>
+      <div class="update-status" id="update-status"></div>
+      <div class="update-actions">
+        <button type="button" class="btn primary" id="btn-apply-update" style="display:none">Обновить в 1 клик</button>
+        <button type="button" class="btn primary" id="btn-restart-now" style="display:none">Перезапустить сейчас</button>
+      </div>
+    </div>
     <div class="hotkey-note">Открыть окно из любого места: Ctrl+Alt+Q. Закрытие окна не выключает модель, она остаётся в трее.</div>
     <div class="modal-actions">
       <button class="btn left" id="set-reset">Сбросить</button>
@@ -655,6 +693,33 @@
       <button type="button" class="btn" id="vram-unload">Выгрузить модель</button>
       <button type="button" class="btn" id="vram-eco">Экономный режим (GPU+CPU)</button>
       <button type="button" class="btn primary" id="vram-continue">Продолжить</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="models-overlay">
+  <div class="modal">
+    <h2>Менеджер GGUF-моделей</h2>
+    <div class="skills-sub">Скачивайте готовые модели с Hugging Face прямо в папку <code>models/</code> или вставьте свою прямую ссылку на <code>.gguf</code>.</div>
+    <div class="dl-box" id="dl-box">
+      <div class="dl-head">
+        <span id="dl-file">Загрузка...</span>
+        <button type="button" class="mini" id="dl-cancel">Отмена</button>
+      </div>
+      <div class="dl-bar"><div class="dl-bar-fill" id="dl-bar-fill"></div></div>
+      <div class="dl-meta"><span id="dl-bytes">0 / 0 МБ</span><span id="dl-speed">0%</span></div>
+    </div>
+    <label>Проверенный каталог</label>
+    <div class="model-list" id="models-catalog-list"></div>
+    <label for="custom-gguf-url">Своя ссылка на .gguf (Hugging Face)</label>
+    <div class="custom-dl-row">
+      <input type="text" id="custom-gguf-url" placeholder="https://huggingface.co/.../resolve/main/model.gguf">
+      <button type="button" class="btn primary" id="btn-custom-dl">Скачать</button>
+    </div>
+    <label>Локальные файлы в models/</label>
+    <div class="model-list" id="models-local-list"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn" id="models-close">Закрыть</button>
     </div>
   </div>
 </div>
@@ -1227,7 +1292,7 @@
       if (currentChat.messages.length && currentChat.messages[currentChat.messages.length - 1].role === "assistant") currentChat.messages.pop();
     } else {
       const um = { role: "user", content: text };
-      if (sentAtts.length) um.attachments = sentAtts.map(a => ({ id: a.id, name: a.name, kind: a.kind, size: a.size, chars: a.chars, chunks_count: a.chunks_count }));
+      if (sentAtts.length) um.attachments = sentAtts.map(a => ({ id: a.id, name: a.name, kind: a.kind, size: a.size, chars: a.chars, chunks_count: a.chunks_count, is_image: Boolean(a.is_image), image_url: a.image_url || "" }));
       currentChat.messages.push(um);
       input.value = ""; autoGrow();
     }
@@ -1477,7 +1542,13 @@
 
   // ---------------- model switch
   let modelSwitching = false;
+  let activeModelVision = false;
   function syncModelSelect(s) {
+    if (s && s.version) {
+      const vl = $("app-version-label");
+      if (vl) vl.textContent = "v" + s.version;
+    }
+    activeModelVision = Boolean(s && s.active_model && s.active_model.vision);
     const sel = $("model-select");
     if (!sel || !s || !Array.isArray(s.models)) return;
     const active = s.active_model && s.active_model.id ? s.active_model.id : "";
@@ -1531,10 +1602,17 @@
     const el = $("attach-list"); el.innerHTML = "";
     attachments.forEach((a, i) => {
       const c = document.createElement("div"); c.className = "chip";
+      if ((a.is_image || a.kind === "image") && a.id) {
+        const img = document.createElement("img");
+        img.className = "att-thumb";
+        img.src = a.image_url || ("/api/files/" + encodeURIComponent(a.id) + "/raw");
+        img.alt = a.name || "image";
+        c.appendChild(img);
+      }
       const n = document.createElement("span");
       const bits = [a.name];
       if (a.size != null) bits.push(fmtSize(a.size));
-      if (a.chars != null) bits.push(fmtChars(a.chars));
+      if (a.chars != null && !(a.is_image || a.kind === "image")) bits.push(fmtChars(a.chars));
       n.textContent = bits.join(" · ");
       if (a.note) n.title = a.note;
       const b = document.createElement("button"); b.type = "button"; b.textContent = "×"; b.title = "Убрать"; b.dataset.i = i;
@@ -1553,8 +1631,12 @@
         });
         const j = await resp.json();
         if (!resp.ok || j.ok === false) { toast(j.message || ("Не удалось прочитать " + f.name)); continue; }
-        attachments.push({ id: j.id, name: j.name || f.name, size: j.size != null ? j.size : f.size, kind: j.kind || "", note: j.note || "", chars: j.chars, chunks_count: j.chunks_count != null ? j.chunks_count : j.chunks, preview: j.preview || "" });
-        if (j.note) toast(j.note);
+        attachments.push({ id: j.id, name: j.name || f.name, size: j.size != null ? j.size : f.size, kind: j.kind || "", note: j.note || "", chars: j.chars, chunks_count: j.chunks_count != null ? j.chunks_count : j.chunks, preview: j.preview || "", is_image: Boolean(j.is_image), image_url: j.image_url || "" });
+        if (j.is_image && !activeModelVision) {
+          toast("Изображение прикреплено. Для анализа картинок выберите Vision-модель сверху (например, Qwen2.5-VL-3B)");
+        } else if (j.note) {
+          toast(j.note);
+        }
       } catch (e) { toast("Не удалось прочитать " + f.name); }
     }
     renderAttachments();
@@ -1799,13 +1881,17 @@
   }
   function fileCardsHtml(list) {
     return '<div class="file-cards">' + list.map(a => {
+      const isImg = Boolean(a.is_image || a.kind === "image");
       const meta = [];
       if (a.kind) meta.push(esc(String(a.kind)));
       if (a.size != null) meta.push(fmtSize(a.size));
-      if (a.chars != null) meta.push(fmtChars(a.chars));
-      if (a.chunks_count) meta.push(a.chunks_count + " фрагм.");
-      return '<div class="file-card"><div class="fc-icon">' + esc(extOf(a.name)) + '</div><div class="fc-main"><div class="fc-name" title="' + esc(a.name || "") + '">' + esc(a.name || "файл") + '</div><div class="fc-meta">' + meta.join(" · ") + '</div></div>' +
-        (a.id ? '<button type="button" class="fc-prev" data-fid="' + esc(a.id) + '">Превью</button>' : "") + '</div>';
+      if (!isImg && a.chars != null) meta.push(fmtChars(a.chars));
+      if (!isImg && a.chunks_count) meta.push(a.chunks_count + " фрагм.");
+      const thumb = (isImg && a.id)
+        ? '<img class="msg-img-thumb" src="' + esc(a.image_url || ("/api/files/" + encodeURIComponent(a.id) + "/raw")) + '" alt="' + esc(a.name || "image") + '" data-fid="' + esc(a.id) + '">'
+        : "";
+      return '<div>' + thumb + '<div class="file-card"><div class="fc-icon">' + esc(extOf(a.name)) + '</div><div class="fc-main"><div class="fc-name" title="' + esc(a.name || "") + '">' + esc(a.name || "файл") + '</div><div class="fc-meta">' + meta.join(" · ") + '</div></div>' +
+        (a.id ? '<button type="button" class="fc-prev" data-fid="' + esc(a.id) + '">Превью</button>' : "") + '</div></div>';
     }).join("") + "</div>";
   }
   function answerNotesHtml(m) {
@@ -2070,6 +2156,214 @@
     }
     activeProjectId = pid;
     renderList();
+  });
+
+
+  // ---------------- model manager (GGUF catalog & custom download)
+  let dlPollTimer = null;
+  let lastDlStatus = "idle";
+  function renderDownloadBox(dl) {
+    const box = $("dl-box");
+    if (!dl || dl.status === "idle") {
+      box.classList.remove("show");
+      return;
+    }
+    if (dl.status === "downloading") {
+      box.classList.add("show");
+      const idx = dl.file_count > 1 ? (" (" + dl.file_index + "/" + dl.file_count + ")") : "";
+      $("dl-file").textContent = "Скачивание: " + (dl.current_file || "") + idx;
+      const pct = Math.max(0, Math.min(100, Number(dl.percent || 0)));
+      $("dl-bar-fill").style.width = pct.toFixed(1) + "%";
+      const doneMb = ((dl.downloaded_bytes || 0) / (1024 * 1024)).toFixed(1);
+      const totMb = dl.total_bytes ? ((dl.total_bytes || 0) / (1024 * 1024)).toFixed(1) : "?";
+      $("dl-bytes").textContent = doneMb + " / " + totMb + " МБ";
+      $("dl-speed").textContent = pct.toFixed(1) + "% · " + Number(dl.speed_mbps || 0).toFixed(1) + " МБ/с";
+      return;
+    }
+    if (dl.status === "done") {
+      box.classList.remove("show");
+      if (lastDlStatus === "downloading") {
+        toast("Модель скачана и готова к выбору!");
+        pollStatus();
+        refreshModelsCatalog();
+      }
+      return;
+    }
+    if (dl.status === "cancelled") {
+      box.classList.remove("show");
+      if (lastDlStatus === "downloading") toast("Загрузка отменена");
+      return;
+    }
+    if (dl.status === "error") {
+      box.classList.add("show");
+      $("dl-file").textContent = "Ошибка загрузки";
+      $("dl-bar-fill").style.width = "0%";
+      $("dl-bytes").textContent = dl.error || "Неизвестная ошибка";
+      $("dl-speed").textContent = "";
+    }
+  }
+  async function pollModelDownload() {
+    try {
+      const dl = await api("/api/models/download/status");
+      renderDownloadBox(dl);
+      lastDlStatus = dl.status || "idle";
+      if (dl.status === "downloading") {
+        if (!dlPollTimer) dlPollTimer = setInterval(pollModelDownload, 800);
+      } else if (dlPollTimer) {
+        clearInterval(dlPollTimer);
+        dlPollTimer = null;
+      }
+    } catch (e) {}
+  }
+  async function refreshModelsCatalog() {
+    try {
+      const data = await api("/api/models/catalog");
+      const catEl = $("models-catalog-list");
+      catEl.innerHTML = "";
+      const downloading = data.download && data.download.status === "downloading";
+      (data.catalog || []).forEach(m => {
+        const card = document.createElement("div");
+        card.className = "model-card";
+        const badge = m.vision ? '<span class="badge-vision">Vision</span>' : "";
+        let actionHtml = "";
+        if (m.installed) {
+          actionHtml = '<span class="badge-done">Скачано</span>';
+        } else {
+          actionHtml = '<button type="button" class="btn primary" data-dl-cat="' + esc(m.id) + '"' + (downloading ? " disabled" : "") + '>Скачать</button>';
+        }
+        card.innerHTML =
+          '<div class="model-card-info">' +
+            '<div class="model-card-title">' + esc(m.name) + badge + '</div>' +
+            '<div class="model-card-desc">' + esc(m.desc) + '</div>' +
+            '<div class="model-card-meta">~' + esc(String(m.size_gb)) + ' ГБ · от ' + esc(String(m.vram_gb)) + ' ГБ VRAM</div>' +
+          '</div>' +
+          '<div>' + actionHtml + '</div>';
+        catEl.appendChild(card);
+      });
+      const locEl = $("models-local-list");
+      locEl.innerHTML = "";
+      const locals = data.local_gguf || [];
+      if (!locals.length) {
+        locEl.innerHTML = '<div class="skills-sub">Локальных .gguf файлов пока нет.</div>';
+      } else {
+        locals.forEach(f => {
+          const row = document.createElement("div");
+          row.className = "model-card";
+          const tag = f.is_mmproj ? '<span class="badge-vision">mmproj</span>' : "";
+          const act = f.active
+            ? '<span class="badge-done">Активна</span>'
+            : '<button type="button" class="btn" data-del-model="' + esc(f.filename) + '">Удалить</button>';
+          row.innerHTML =
+            '<div class="model-card-info">' +
+              '<div class="model-card-title">' + esc(f.filename) + tag + '</div>' +
+              '<div class="model-card-meta">' + esc(String(f.size_mb)) + ' МБ</div>' +
+            '</div>' +
+            '<div>' + act + '</div>';
+          locEl.appendChild(row);
+        });
+      }
+      renderDownloadBox(data.download);
+      lastDlStatus = (data.download && data.download.status) || "idle";
+      if (downloading && !dlPollTimer) dlPollTimer = setInterval(pollModelDownload, 800);
+    } catch (e) {
+      toast("Не удалось загрузить каталог моделей");
+    }
+  }
+  $("btn-models").addEventListener("click", async () => {
+    $("models-overlay").classList.add("show");
+    await refreshModelsCatalog();
+  });
+  $("models-close").addEventListener("click", () => $("models-overlay").classList.remove("show"));
+  $("models-overlay").addEventListener("click", (e) => { if (e.target === $("models-overlay")) $("models-overlay").classList.remove("show"); });
+  $("models-catalog-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-dl-cat]");
+    if (!b) return;
+    try {
+      const r = await api("/api/models/download", { method: "POST", body: JSON.stringify({ catalog_id: b.dataset.dlCat }) });
+      if (!r.ok) { toast(r.message || "Не удалось начать загрузку"); return; }
+      toast("Загрузка модели запущена");
+      await refreshModelsCatalog();
+    } catch (err) { toast(err.message || "Ошибка запуска загрузки"); }
+  });
+  $("btn-custom-dl").addEventListener("click", async () => {
+    const u = ($("custom-gguf-url").value || "").trim();
+    if (!u) { toast("Вставьте ссылку на .gguf файл"); return; }
+    try {
+      const r = await api("/api/models/download", { method: "POST", body: JSON.stringify({ url: u }) });
+      if (!r.ok) { toast(r.message || "Некорректная ссылка"); return; }
+      $("custom-gguf-url").value = "";
+      toast("Загрузка по ссылке запущена");
+      await refreshModelsCatalog();
+    } catch (err) { toast(err.message || "Ошибка ссылки"); }
+  });
+  $("dl-cancel").addEventListener("click", async () => {
+    try { await api("/api/models/download/cancel", { method: "POST" }); } catch (e) {}
+  });
+  $("models-local-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-del-model]");
+    if (!b) return;
+    const fn = b.dataset.delModel;
+    if (!confirm("Удалить файл модели " + fn + "?")) return;
+    try {
+      const r = await api("/api/models/" + encodeURIComponent(fn), { method: "DELETE" });
+      if (!r.ok) { toast(r.message || "Не удалось удалить"); return; }
+      toast("Файл удалён");
+      await refreshModelsCatalog();
+      await pollStatus();
+    } catch (err) { toast(err.message || "Не удалось удалить модель"); }
+  });
+
+  // ---------------- auto-updater (GitHub Releases)
+  let pendingUpdateZipUrl = "";
+  $("btn-check-update").addEventListener("click", async () => {
+    const st = $("update-status");
+    const applyBtn = $("btn-apply-update");
+    const restartBtn = $("btn-restart-now");
+    st.textContent = "Проверяю обновления на GitHub...";
+    applyBtn.style.display = "none";
+    restartBtn.style.display = "none";
+    try {
+      const r = await api("/api/update/check");
+      if (!r.ok) {
+        st.textContent = r.error || "Не удалось проверить обновления";
+        return;
+      }
+      if (r.has_update) {
+        pendingUpdateZipUrl = r.zip_url || "";
+        st.innerHTML = 'Доступна новая версия <strong>v' + esc(r.latest) + '</strong> (установлена v' + esc(r.current) + '). <a href="' + esc(r.release_url) + '" target="_blank" rel="noopener">Что нового</a>';
+        applyBtn.style.display = "";
+      } else {
+        st.textContent = "Установлена актуальная версия (v" + (r.current || "1.0.0") + ").";
+      }
+    } catch (e) {
+      st.textContent = "Ошибка проверки обновлений";
+    }
+  });
+  $("btn-apply-update").addEventListener("click", async () => {
+    const st = $("update-status");
+    const applyBtn = $("btn-apply-update");
+    const restartBtn = $("btn-restart-now");
+    applyBtn.disabled = true;
+    st.textContent = "Скачиваю и устанавливаю обновление (чаты, проекты и модели не трогаю)...";
+    try {
+      const r = await api("/api/update/apply", { method: "POST", body: JSON.stringify({ zip_url: pendingUpdateZipUrl }) });
+      if (!r.ok) {
+        st.textContent = r.message || "Не удалось применить обновление";
+        applyBtn.disabled = false;
+        return;
+      }
+      st.textContent = (r.message || "Обновлено!") + " Обновлено файлов: " + ((r.updated_files || []).length);
+      applyBtn.style.display = "none";
+      restartBtn.style.display = "";
+    } catch (e) {
+      st.textContent = "Ошибка установки обновления";
+      applyBtn.disabled = false;
+    }
+  });
+  $("btn-restart-now").addEventListener("click", async () => {
+    $("update-status").textContent = "Перезапускаю сервер...";
+    try { await api("/api/restart", { method: "POST" }); } catch (e) {}
+    setTimeout(() => location.reload(), 2500);
   });
 
   // init

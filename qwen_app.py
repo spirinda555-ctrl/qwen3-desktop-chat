@@ -31,6 +31,8 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, quote_plus, parse_qs, unquote
 
+APP_VERSION = "1.0.0"
+GITHUB_REPO = "spirinda555-ctrl/qwen3-desktop-chat"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HERETIC_MODEL_PATH = os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507-heretic")
 
@@ -98,13 +100,40 @@ def _is_gguf_file(path):
         return False
 
 
+def _is_mmproj_name(name):
+    low = (name or "").lower()
+    return low.endswith(".gguf") and ("mmproj" in low)
+
+
+def _find_mmproj_for_model(model_path, mmproj_paths):
+    """Находит подходящий mmproj*.gguf для Vision-модели в той же папке или среди доступных."""
+    if not mmproj_paths:
+        return None
+    mname = os.path.basename(model_path).lower()
+    mdir = os.path.normcase(os.path.dirname(os.path.abspath(model_path)))
+    is_vl = any(k in mname for k in ("-vl-", "vl-", "vision", "llava", "minicpm-v", "pixtral", "internvl"))
+    if not is_vl:
+        return None
+    m_tokens = set(re.findall(r"[a-z0-9]+", os.path.splitext(mname)[0])) - {"gguf", "q4", "q5", "q6", "q8", "k", "m", "s", "f16", "bf16", "instruct"}
+    best, best_score = None, -1
+    for mp in mmproj_paths:
+        mp_dir = os.path.normcase(os.path.dirname(os.path.abspath(mp)))
+        mp_name = os.path.basename(mp).lower()
+        mp_tokens = set(re.findall(r"[a-z0-9]+", os.path.splitext(mp_name)[0])) - {"mmproj", "gguf", "q8", "0", "f16", "bf16", "instruct"}
+        score = len(m_tokens & mp_tokens) * 10 + (5 if mp_dir == mdir else 0)
+        if score > best_score:
+            best_score = score
+            best = mp
+    return os.path.abspath(best) if best and best_score >= 10 else None
+
+
 def discover_models():
     """Список локальных моделей: GGUF (llama.cpp) + HF-папки (transformers)."""
     items = []
     seen = set()
     llama_bin = find_llama_server()
 
-    def add(mid, label, path, backend="transformers"):
+    def add(mid, label, path, backend="transformers", vision=False, mmproj=""):
         key = os.path.normcase(os.path.abspath(path)) if path else mid
         if key in seen:
             return
@@ -121,6 +150,8 @@ def discover_models():
             "path": os.path.abspath(path) if path else "",
             "backend": backend,
             "available": avail,
+            "vision": bool(vision and mmproj),
+            "mmproj": os.path.abspath(mmproj) if mmproj else "",
         })
 
     roots = [os.path.join(BASE_DIR, "models")]
@@ -128,7 +159,9 @@ def discover_models():
     if extra:
         roots.append(extra)
 
-    # 1. Сначала GGUF-файлы (быстрый движок llama.cpp)
+    # 1. Сначала собираем mmproj и обычные GGUF-файлы (быстрый движок llama.cpp)
+    mmproj_paths = []
+    gguf_files = []
     for root in roots:
         if not os.path.isdir(root):
             continue
@@ -142,12 +175,23 @@ def discover_models():
             path = os.path.join(root, name)
             if not _is_gguf_file(path):
                 continue
-            low = name.lower()
-            stem = os.path.splitext(name)[0]
-            if "qwen3-4b" in low and "heretic" not in low:
-                add("gguf-qwen3-4b", "Qwen3-4B (GGUF · быстрый)", path, backend="llamacpp")
+            if _is_mmproj_name(name):
+                mmproj_paths.append(path)
             else:
-                add("gguf-" + stem, f"{stem} (GGUF)", path, backend="llamacpp")
+                gguf_files.append((name, path))
+
+    for name, path in gguf_files:
+        low = name.lower()
+        stem = os.path.splitext(name)[0]
+        mm = _find_mmproj_for_model(path, mmproj_paths)
+        if "qwen3-4b" in low and "heretic" not in low:
+            add("gguf-qwen3-4b", "Qwen3-4B (GGUF · быстрый)", path, backend="llamacpp", vision=bool(mm), mmproj=mm or "")
+        elif "qwen2.5-vl-3b" in low or "qwen2_5-vl-3b" in low:
+            lbl = "Qwen2.5-VL-3B (GGUF · Vision)" if mm else f"{stem} (GGUF)"
+            add("gguf-" + stem, lbl, path, backend="llamacpp", vision=bool(mm), mmproj=mm or "")
+        else:
+            lbl = f"{stem} (GGUF · Vision)" if mm else f"{stem} (GGUF)"
+            add("gguf-" + stem, lbl, path, backend="llamacpp", vision=bool(mm), mmproj=mm or "")
 
     # 2. Затем HF-модели (transformers)
     add("clean", "Qwen3-4B (чистая)", clean_model_path(), backend="transformers")
@@ -204,13 +248,15 @@ def selected_model_id():
 
 def active_model_info():
     mid = selected_model_id()
-    found = model_by_id(mid) or {"id": mid, "label": mid, "path": "", "backend": "transformers", "available": False}
+    found = model_by_id(mid) or {"id": mid, "label": mid, "path": "", "backend": "transformers", "available": False, "vision": False, "mmproj": ""}
     return {
         "id": found["id"],
         "label": found["label"],
         "path": found["path"],
         "backend": found.get("backend", "transformers"),
         "available": found["available"],
+        "vision": bool(found.get("vision") and found.get("mmproj")),
+        "mmproj": found.get("mmproj") or "",
     }
 
 
@@ -757,7 +803,7 @@ def _stop_llama_server():
 atexit.register(_stop_llama_server)
 
 
-def _start_llama_once(llama_bin, model_path, prof, timeout=90):
+def _start_llama_once(llama_bin, model_path, prof, timeout=90, mmproj_path=None):
     """Запускает llama-server с заданным профилем и ждёт /health."""
     global llama_proc
     _stop_llama_server()
@@ -771,6 +817,8 @@ def _start_llama_once(llama_bin, model_path, prof, timeout=90):
         "-c", str(prof["ctx_size"]),
         "-t", str(prof["threads"]),
     ]
+    if mmproj_path and os.path.isfile(mmproj_path):
+        cmd.extend(["--mmproj", mmproj_path])
     if prof.get("flash_attn"):
         cmd.extend(["-fa", "on"])
     log("Запуск llama-server: " + " ".join(cmd))
@@ -843,7 +891,8 @@ def _load_model_llamacpp(info, hw, t0):
         if i > 0:
             log(f"Повтор запуска llama-server с облегчённым профилем: {cand['label']}")
             set_state(message=f"Не хватило VRAM, пробую {cand['label']}...")
-        ok, err = _start_llama_once(llama_bin, info["path"], cand)
+        mmproj = info.get("mmproj") or None
+        ok, err = _start_llama_once(llama_bin, info["path"], cand, mmproj_path=mmproj)
         if ok:
             chosen = cand
             break
@@ -852,7 +901,7 @@ def _load_model_llamacpp(info, hw, t0):
         # Если ошибка связана с -fa (старая сборка), попробуем без flash_attn
         if "-fa" in low or "flash" in low or "invalid argument" in low:
             cand2 = {**cand, "flash_attn": False}
-            ok2, err2 = _start_llama_once(llama_bin, info["path"], cand2)
+            ok2, err2 = _start_llama_once(llama_bin, info["path"], cand2, mmproj_path=mmproj)
             if ok2:
                 chosen = cand2
                 break
@@ -2368,7 +2417,7 @@ def _image_text(data, name):
     except Exception as e:
         lines.append("Изображение: " + name + " (не удалось прочитать метаданные: " + str(e) + ")")
     lines.append("")
-    lines.append("Примечание: модель текстовая и не видит содержимое картинки. Доступны только метаданные.")
+    lines.append("Примечание: это изображение. Для анализа содержимого выберите Vision-модель (например, Qwen2.5-VL-3B Vision).")
     return "\n".join(lines), "image"
 
 
@@ -2883,16 +2932,62 @@ def file_outline(text, limit=45):
     return heads
 
 
-def save_upload(res):
+def _save_image_asset(fid, raw_bytes, name):
+    """Сохраняет уменьшенную копию изображения (до 1280px) в uploads/<fid>.jpg для Vision и превью."""
+    import io
+    os.makedirs(UPLOADS_DIR, exist_ok=True)
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(raw_bytes))
+        if img.mode not in ("RGB", "L"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                img_rgba = img.convert("RGBA")
+                bg.paste(img_rgba, mask=img_rgba.split()[-1])
+                img = bg
+            else:
+                img = img.convert("RGB")
+        elif img.mode == "L":
+            img = img.convert("RGB")
+        max_dim = 1280
+        if max(img.size) > max_dim:
+            img.thumbnail((max_dim, max_dim))
+        fname = fid + ".jpg"
+        out_path = os.path.join(UPLOADS_DIR, fname)
+        tmp = out_path + ".tmp"
+        img.save(tmp, format="JPEG", quality=88, optimize=True)
+        os.replace(tmp, out_path)
+        return fname, "image/jpeg"
+    except Exception:
+        ext = os.path.splitext(name or "")[1].lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"):
+            ext = ".jpg"
+        mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                    ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif"}
+        fname = fid + ext
+        out_path = os.path.join(UPLOADS_DIR, fname)
+        with open(out_path, "wb") as f:
+            f.write(raw_bytes)
+        return fname, mime_map.get(ext, "image/jpeg")
+
+
+def save_upload(res, raw_bytes=None):
     """Сохраняет извлечённый текст и фрагменты в uploads/<id>.json, возвращает метаданные."""
     text = res.get("text") or ""
     chunks = split_into_chunks(text)
     fid = uuid.uuid4().hex[:16]
+    is_img = (res.get("kind") == "image") and bool(raw_bytes)
+    img_file, img_mime = ("", "")
+    if is_img:
+        img_file, img_mime = _save_image_asset(fid, raw_bytes, res.get("name") or "image.jpg")
     rec = {
         "id": fid, "name": res.get("name") or "file", "kind": res.get("kind") or "",
         "size": res.get("size"), "chars": len(text), "note": res.get("note") or "",
         "truncated": bool(res.get("truncated")), "created": time.time(),
         "text": text,
+        "is_image": bool(is_img and img_file),
+        "image_file": img_file,
+        "image_mime": img_mime,
         "chunks": [{"i": i, "heading": chunk_heading(c), "text": c} for i, c in enumerate(chunks)],
         "outline": file_outline(text),
     }
@@ -2927,16 +3022,19 @@ def load_upload(fid):
 def upload_meta(rec):
     text = rec.get("text") or ""
     preview = text[:700]
+    is_img = bool(rec.get("is_image") or (rec.get("kind") == "image" and rec.get("image_file")))
     return {"ok": True, "id": rec["id"], "name": rec.get("name"), "kind": rec.get("kind"),
             "size": rec.get("size"), "chars": rec.get("chars", len(text)),
             "chunks": len(rec.get("chunks") or []), "chunks_count": len(rec.get("chunks") or []),
-            "preview": preview, "note": rec.get("note") or "", "truncated": bool(rec.get("truncated"))}
+            "preview": preview, "note": rec.get("note") or "", "truncated": bool(rec.get("truncated")),
+            "is_image": is_img, "image_url": f"/api/files/{rec['id']}/raw" if is_img else ""}
 
 
 def attachment_meta(rec):
     m = upload_meta(rec)
     return {"id": m["id"], "name": m["name"], "kind": m["kind"], "size": m["size"],
-            "chars": m["chars"], "chunks_count": m["chunks_count"]}
+            "chars": m["chars"], "chunks_count": m["chunks_count"],
+            "is_image": m["is_image"], "image_url": m["image_url"]}
 
 
 def resolve_attachments(raw):
@@ -3175,6 +3273,11 @@ def delete_uploads(ids, keep=None):
                 n += 1
             except Exception:
                 pass
+            for ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"):
+                try:
+                    os.remove(os.path.join(UPLOADS_DIR, fid + ext))
+                except Exception:
+                    pass
             _upload_cache.pop(fid, None)
     return n
 
@@ -3586,7 +3689,31 @@ def skill_public(s):
 LAST_PROMPT_INFO = threading.local()
 
 
-def build_prompt_messages(chat, web_results=None):
+def _image_data_uri(rec):
+    import base64
+    if not rec or not rec.get("image_file"):
+        return None
+    p = os.path.join(UPLOADS_DIR, rec["image_file"])
+    if not os.path.isfile(p):
+        return None
+    try:
+        with open(p, "rb") as f:
+            b64 = base64.b64encode(f.read()).decode("ascii")
+        mime = rec.get("image_mime") or "image/jpeg"
+        return f"data:{mime};base64,{b64}"
+    except Exception:
+        return None
+
+
+def _msg_text_len(content):
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(len(p.get("text", "")) for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return 0
+
+
+def build_prompt_messages(chat, web_results=None, vision_enabled=False):
     """Собирает промпт: системный промпт + правила проекта + навыки + контекст файлов и веб-поиска + история."""
     all_msgs = [m for m in chat.get("messages", []) if m.get("role") in ("user", "assistant")]
     msgs = all_msgs
@@ -3630,13 +3757,14 @@ def build_prompt_messages(chat, web_results=None):
         files.append(rec)
 
     file_block, file_stats = "", []
-    if files:
+    text_files = [rec for rec in files if not (vision_enabled and rec.get("is_image") and rec.get("image_file"))]
+    if text_files:
         rq = query
         if len(search_tokens(rq)) < 3:
             prev_users = [m.get("content") or "" for m in all_msgs[:-1] if m.get("role") == "user"]
             if prev_users:
                 rq = prev_users[-1] + " " + rq
-        file_block, file_stats = select_file_context(files, rq)
+        file_block, file_stats = select_file_context(text_files, rq)
 
     chosen = select_skills(query, has_files=bool(files))
     skill_block = skills_prompt_block(chosen)
@@ -3645,15 +3773,27 @@ def build_prompt_messages(chat, web_results=None):
     system_parts = [p for p in (sys_prompt, proj_block, skill_block) if p]
     if system_parts:
         out.append({"role": "system", "content": "\n\n".join(system_parts)})
+    msg_images = {}
     for i, m in enumerate(msgs):
         content = m.get("content", "") or ""
         if m.get("role") == "user":
             atts = [a for a in (m.get("attachments") or []) if isinstance(a, dict)]
-            if atts:
-                names = ", ".join(str(a.get("name")) for a in atts)
-                content = (content + "\n\n" if content.strip() else "") + "[Прикреплён файл: " + names + "]"
+            imgs = []
+            non_img_names = []
+            for a in atts:
+                rec = load_upload(a.get("id")) if a.get("id") else None
+                if vision_enabled and rec and rec.get("is_image") and rec.get("image_file"):
+                    uri = _image_data_uri(rec)
+                    if uri:
+                        imgs.append(uri)
+                        continue
+                non_img_names.append(str(a.get("name") or "файл"))
+            if non_img_names:
+                content = (content + "\n\n" if content.strip() else "") + "[Прикреплён файл: " + ", ".join(non_img_names) + "]"
             if i == last_user_idx and not content.strip():
-                content = "Прочитай прикреплённый файл и кратко расскажи, о чём он."
+                content = "Опиши подробно, что изображено на этой картинке, и прочитай весь текст, если он есть." if imgs else "Прочитай прикреплённый файл и кратко расскажи, о чём он."
+            if imgs:
+                msg_images[len(out)] = imgs
         out.append({"role": m["role"], "content": content})
 
     if last_user_idx is not None:
@@ -3672,13 +3812,19 @@ def build_prompt_messages(chat, web_results=None):
         if prefixes:
             out[j] = {"role": "user", "content": "\n\n".join(prefixes) + "\n\n" + out[j]["content"]}
 
+    for idx_out, uris in msg_images.items():
+        parts = [{"type": "text", "text": out[idx_out]["content"]}]
+        for uri in uris:
+            parts.append({"type": "image_url", "image_url": {"url": uri}})
+        out[idx_out] = {"role": "user", "content": parts}
+
     info = {
         "skills": [{"name": s["name"], "title": s.get("title") or s["name"],
                     "pinned": bool(s.get("pinned")), "auto": not bool(s.get("pinned"))} for s in chosen],
         "file_read": file_stats,
         "web_sources": web_results or [],
         "project": {"id": proj["id"], "name": proj.get("name", "")} if proj else None,
-        "prompt_chars": sum(len(m["content"]) for m in out),
+        "prompt_chars": sum(_msg_text_len(m["content"]) for m in out),
     }
     LAST_PROMPT_INFO.value = info
     if file_stats:
@@ -3790,7 +3936,8 @@ def trim_degenerate_tail(text):
 
 def generate_stream_llamacpp(chat, settings, web_results=None):
     """Потоковая генерация через локальный llama-server (/v1/chat/completions)."""
-    messages = build_prompt_messages(chat, web_results=web_results)
+    minfo = active_model_info()
+    messages = build_prompt_messages(chat, web_results=web_results, vision_enabled=bool(minfo.get("vision") and minfo.get("mmproj")))
     prompt_info = getattr(LAST_PROMPT_INFO, "value", None) or {}
     payload = {
         "messages": messages,
@@ -4055,6 +4202,458 @@ class QuietThreadingHTTPServer(ThreadingHTTPServer):
         log("Ошибка обработки запроса:\n" + traceback.format_exc())
 
 
+
+# ---------------------------------------------------------------- model catalog & downloader
+MODEL_CATALOG = [
+    {
+        "id": "qwen3-4b-instruct-q4",
+        "name": "Qwen3-4B-Instruct-2507 (Q4_K_M)",
+        "desc": "Быстрая универсальная модель по умолчанию (50+ ток/с на RTX 4050, от 4 ГБ VRAM)",
+        "size_gb": 2.5,
+        "vram_gb": 4,
+        "vision": False,
+        "files": [
+            {
+                "filename": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+                "alt_filenames": ["Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf"],
+                "url": "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen_Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            }
+        ],
+    },
+    {
+        "id": "qwen25-vl-3b-q4",
+        "name": "Qwen2.5-VL-3B-Instruct (Vision · Q4_K_M)",
+        "desc": "Зрение (Vision): понимает скриншоты, фото, таблицы и текст на картинках (GGUF + mmproj, от 4 ГБ VRAM)",
+        "size_gb": 2.8,
+        "vram_gb": 4,
+        "vision": True,
+        "files": [
+            {
+                "filename": "Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
+                "url": "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf",
+            },
+            {
+                "filename": "mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf",
+                "url": "https://huggingface.co/ggml-org/Qwen2.5-VL-3B-Instruct-GGUF/resolve/main/mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf",
+            },
+        ],
+    },
+    {
+        "id": "qwen3-8b-q4",
+        "name": "Qwen3-8B (Q4_K_M)",
+        "desc": "Старшая модель для сложного кода, анализа и текстов (рекомендуется 8+ ГБ VRAM)",
+        "size_gb": 5.0,
+        "vram_gb": 8,
+        "vision": False,
+        "files": [
+            {
+                "filename": "Qwen_Qwen3-8B-Q4_K_M.gguf",
+                "url": "https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/resolve/main/Qwen_Qwen3-8B-Q4_K_M.gguf",
+            }
+        ],
+    },
+    {
+        "id": "deepseek-r1-7b-q4",
+        "name": "DeepSeek-R1-Distill-Qwen-7B (Q4_K_M)",
+        "desc": "Модель для пошаговых рассуждений, математики и логических задач (рекомендуется 8+ ГБ VRAM)",
+        "size_gb": 4.7,
+        "vram_gb": 8,
+        "vision": False,
+        "files": [
+            {
+                "filename": "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
+                "url": "https://huggingface.co/bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF/resolve/main/DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf",
+            }
+        ],
+    },
+]
+
+_dl_lock = threading.Lock()
+_dl_cancel_event = threading.Event()
+_dl_state = {
+    "status": "idle",
+    "catalog_id": "",
+    "current_file": "",
+    "file_index": 0,
+    "file_count": 0,
+    "downloaded_bytes": 0,
+    "total_bytes": 0,
+    "percent": 0.0,
+    "speed_mbps": 0.0,
+    "error": "",
+}
+
+
+def _models_dir():
+    d = os.path.join(BASE_DIR, "models")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _normalize_gguf_url(raw_url):
+    u = (raw_url or "").strip()
+    if not u.startswith("https://"):
+        raise ValueError("Разрешены только безопасные HTTPS-ссылки (https://...)")
+    parsed = urlparse(u)
+    if not parsed.netloc:
+        raise ValueError("Некорректный URL")
+    if parsed.netloc.lower() in ("huggingface.co", "www.huggingface.co") and "/blob/" in parsed.path:
+        u = u.replace("/blob/", "/resolve/", 1)
+        parsed = urlparse(u)
+    path_name = unquote(os.path.basename(parsed.path))
+    if not path_name.lower().endswith(".gguf"):
+        raise ValueError("Ссылка должна указывать на файл .gguf")
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", path_name).strip("._")
+    if not safe_name.lower().endswith(".gguf"):
+        safe_name += ".gguf"
+    return u, safe_name
+
+
+def _find_installed_file(fentry):
+    mdir = _models_dir()
+    cands = [fentry["filename"]] + list(fentry.get("alt_filenames") or [])
+    for fn in cands:
+        p = os.path.join(mdir, fn)
+        if _is_gguf_file(p):
+            return fn, os.path.getsize(p)
+    return None, 0
+
+
+def get_models_catalog_payload():
+    mdir = _models_dir()
+    active = active_model_info()
+    active_paths = {os.path.normcase(os.path.abspath(p)) for p in (active.get("path"), active.get("mmproj")) if p}
+    cat = []
+    for item in MODEL_CATALOG:
+        all_ok = True
+        total_sz = 0
+        installed_names = []
+        for fe in item["files"]:
+            fn, sz = _find_installed_file(fe)
+            if fn:
+                total_sz += sz
+                installed_names.append(fn)
+            else:
+                all_ok = False
+        is_active = any(os.path.normcase(os.path.abspath(os.path.join(mdir, fn))) in active_paths for fn in installed_names)
+        cat.append({
+            "id": item["id"],
+            "name": item["name"],
+            "desc": item["desc"],
+            "size_gb": item["size_gb"],
+            "vram_gb": item["vram_gb"],
+            "vision": item["vision"],
+            "installed": all_ok,
+            "active": is_active,
+            "primary_filename": installed_names[0] if installed_names else item["files"][0]["filename"],
+            "installed_files": installed_names,
+            "size_mb": round(total_sz / (1024 * 1024), 1) if total_sz else 0,
+        })
+    local = []
+    try:
+        for name in sorted(os.listdir(mdir)):
+            if not name.lower().endswith(".gguf"):
+                continue
+            p = os.path.join(mdir, name)
+            if not _is_gguf_file(p):
+                continue
+            norm = os.path.normcase(os.path.abspath(p))
+            local.append({
+                "filename": name,
+                "size_mb": round(os.path.getsize(p) / (1024 * 1024), 1),
+                "is_mmproj": _is_mmproj_name(name),
+                "active": norm in active_paths,
+            })
+    except OSError:
+        pass
+    with _dl_lock:
+        dl = dict(_dl_state)
+    return {"ok": True, "catalog": cat, "local_gguf": local, "download": dl}
+
+
+def _download_worker(jobs, catalog_id=""):
+    mdir = _models_dir()
+    try:
+        for idx, job in enumerate(jobs):
+            if _dl_cancel_event.is_set():
+                with _dl_lock:
+                    _dl_state.update({"status": "cancelled", "speed_mbps": 0.0, "error": ""})
+                return
+            url = job["url"]
+            filename = job["filename"]
+            final_path = os.path.join(mdir, filename)
+            part_path = final_path + ".part"
+            if _is_gguf_file(final_path):
+                continue
+            with _dl_lock:
+                _dl_state.update({
+                    "status": "downloading",
+                    "catalog_id": catalog_id,
+                    "current_file": filename,
+                    "file_index": idx + 1,
+                    "file_count": len(jobs),
+                    "downloaded_bytes": 0,
+                    "total_bytes": 0,
+                    "percent": 0.0,
+                    "speed_mbps": 0.0,
+                    "error": "",
+                })
+            req = urllib.request.Request(url, headers={"User-Agent": f"qwen3-desktop-chat/{APP_VERSION}"})
+            t_start = time.perf_counter()
+            done_bytes = 0
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    with _dl_lock:
+                        _dl_state["total_bytes"] = total
+                    with open(part_path, "wb") as out:
+                        while True:
+                            if _dl_cancel_event.is_set():
+                                break
+                            chunk = resp.read(262144)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                            done_bytes += len(chunk)
+                            dt = max(time.perf_counter() - t_start, 0.05)
+                            pct = round(done_bytes * 100.0 / total, 1) if total > 0 else 0.0
+                            spd = round((done_bytes / (1024 * 1024)) / dt, 2)
+                            with _dl_lock:
+                                _dl_state["downloaded_bytes"] = done_bytes
+                                _dl_state["percent"] = min(100.0, pct)
+                                _dl_state["speed_mbps"] = spd
+                if _dl_cancel_event.is_set():
+                    try:
+                        os.remove(part_path)
+                    except OSError:
+                        pass
+                    with _dl_lock:
+                        _dl_state.update({"status": "cancelled", "speed_mbps": 0.0, "error": ""})
+                    return
+                if os.path.getsize(part_path) < 1024 * 1024:
+                    raise RuntimeError("Скачанный файл слишком мал (возможно, неверная ссылка)")
+                os.replace(part_path, final_path)
+                log(f"Модель скачана: {filename}")
+            except Exception:
+                try:
+                    if os.path.exists(part_path):
+                        os.remove(part_path)
+                except OSError:
+                    pass
+                raise
+        with _dl_lock:
+            _dl_state.update({"status": "done", "percent": 100.0, "speed_mbps": 0.0, "error": ""})
+    except Exception as e:
+        log(f"Ошибка скачивания модели: {e}")
+        with _dl_lock:
+            _dl_state.update({"status": "error", "speed_mbps": 0.0, "error": str(e)[:300]})
+
+
+def start_model_download(catalog_id="", raw_url="", mmproj_url=""):
+    with _dl_lock:
+        if _dl_state["status"] == "downloading":
+            return False, "Уже идёт загрузка другой модели", 409
+    jobs = []
+    if catalog_id:
+        item = next((c for c in MODEL_CATALOG if c["id"] == catalog_id), None)
+        if not item:
+            return False, "Модель не найдена в каталоге", 404
+        for fe in item["files"]:
+            fn, _ = _find_installed_file(fe)
+            if not fn:
+                jobs.append({"url": fe["url"], "filename": fe["filename"]})
+        if not jobs:
+            return True, "Модель уже скачана", 200
+    elif raw_url:
+        try:
+            u, fn = _normalize_gguf_url(raw_url)
+        except ValueError as e:
+            return False, str(e), 400
+        jobs.append({"url": u, "filename": fn})
+        if mmproj_url:
+            try:
+                mu, mfn = _normalize_gguf_url(mmproj_url)
+            except ValueError as e:
+                return False, "mmproj: " + str(e), 400
+            jobs.append({"url": mu, "filename": mfn})
+    else:
+        return False, "Укажите модель из каталога или ссылку на .gguf", 400
+
+    _dl_cancel_event.clear()
+    with _dl_lock:
+        _dl_state.update({
+            "status": "downloading",
+            "catalog_id": catalog_id or "",
+            "current_file": jobs[0]["filename"],
+            "file_index": 1,
+            "file_count": len(jobs),
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "percent": 0.0,
+            "speed_mbps": 0.0,
+            "error": "",
+        })
+    threading.Thread(target=_download_worker, args=(jobs, catalog_id or ""), daemon=True).start()
+    return True, "Загрузка начата", 200
+
+
+def delete_local_model_file(filename):
+    if not filename or "/" in filename or "\\" in filename or ".." in filename or not filename.lower().endswith(".gguf"):
+        return False, "Некорректное имя файла", 400
+    mdir = _models_dir()
+    target = os.path.abspath(os.path.join(mdir, filename))
+    if os.path.normcase(os.path.dirname(target)) != os.path.normcase(os.path.abspath(mdir)):
+        return False, "Некорректный путь", 400
+    if not os.path.isfile(target):
+        return False, "Файл не найден", 404
+    active = active_model_info()
+    active_paths = {os.path.normcase(os.path.abspath(p)) for p in (active.get("path"), active.get("mmproj")) if p}
+    if os.path.normcase(target) in active_paths and is_model_loaded():
+        return False, "Эта модель сейчас активна. Сначала переключитесь на другую модель или выгрузите VRAM.", 409
+    try:
+        os.remove(target)
+        log(f"Удалена модель: {filename}")
+        return True, "Удалено", 200
+    except Exception as e:
+        return False, f"Не удалось удалить: {e}", 500
+
+
+# ---------------------------------------------------------------- auto-updater (GitHub Releases)
+_ALLOWED_UPDATE_ROOT_FILES = {
+    "qwen_app.py", "qwen_ui.html", "setup.bat", "run-chat-app.bat",
+    "launch_qwen_app.vbs", "requirements.txt", "README.md", "LICENSE", "qwen_app.ico",
+}
+
+
+def _parse_semver(v):
+    nums = [int(x) for x in re.findall(r"\d+", str(v or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+def check_github_update():
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"qwen3-desktop-chat/{APP_VERSION}",
+        "Accept": "application/vnd.github+json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return {"ok": True, "current": APP_VERSION, "latest": APP_VERSION, "has_update": False,
+                    "release_url": f"https://github.com/{GITHUB_REPO}/releases", "notes": "Релизы ещё не опубликованы.", "zip_url": ""}
+        return {"ok": False, "current": APP_VERSION, "error": f"GitHub HTTP {e.code}"}
+    except Exception as e:
+        return {"ok": False, "current": APP_VERSION, "error": f"Нет связи с GitHub: {str(e)[:140]}"}
+
+    tag = str(data.get("tag_name") or "").strip()
+    latest = tag.lstrip("vV") or APP_VERSION
+    has_upd = _parse_semver(latest) > _parse_semver(APP_VERSION)
+    zip_url = ""
+    for asset in data.get("assets") or []:
+        aname = str(asset.get("name") or "").lower()
+        dl = str(asset.get("browser_download_url") or "")
+        if aname.endswith(".zip") and dl.startswith("https://"):
+            zip_url = dl
+            break
+    if not zip_url:
+        zip_url = str(data.get("zipball_url") or "")
+    return {
+        "ok": True,
+        "current": APP_VERSION,
+        "latest": latest,
+        "has_update": has_upd,
+        "release_url": str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases"),
+        "notes": str(data.get("body") or "")[:2000],
+        "zip_url": zip_url,
+    }
+
+
+def apply_github_update(zip_url=""):
+    import io, zipfile
+    if not zip_url:
+        chk = check_github_update()
+        if not chk.get("ok"):
+            return False, chk.get("error") or "Не удалось проверить релиз", []
+        zip_url = chk.get("zip_url") or ""
+    if not zip_url.startswith("https://"):
+        return False, "Некорректная ссылка на архив обновления", []
+    host = urlparse(zip_url).netloc.lower()
+    if not (host.endswith("github.com") or host.endswith("githubusercontent.com")):
+        return False, "Разрешены обновления только с GitHub", []
+
+    req = urllib.request.Request(zip_url, headers={"User-Agent": f"qwen3-desktop-chat/{APP_VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read(50 * 1024 * 1024 + 1)
+        if len(raw) > 50 * 1024 * 1024:
+            return False, "Архив обновления слишком большой", []
+    except Exception as e:
+        return False, f"Ошибка скачивания обновления: {e}", []
+
+    updated = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = [n for n in zf.namelist() if not n.endswith("/")]
+            prefix = ""
+            top_dirs = {n.split("/", 1)[0] for n in names if "/" in n}
+            if len(top_dirs) == 1 and all("/" in n for n in names):
+                cand = next(iter(top_dirs)) + "/"
+                if any(n == cand + "qwen_app.py" for n in names):
+                    prefix = cand
+            for member in names:
+                rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
+                rel = rel.replace("\\", "/").lstrip("/")
+                if ".." in rel.split("/"):
+                    continue
+                allowed = False
+                if rel in _ALLOWED_UPDATE_ROOT_FILES:
+                    allowed = True
+                elif rel.startswith("skills/") and rel.count("/") == 1 and rel.lower().endswith(".md"):
+                    allowed = True
+                if not allowed:
+                    continue
+                dst = os.path.join(BASE_DIR, *rel.split("/"))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                content = zf.read(member)
+                if os.path.isfile(dst):
+                    try:
+                        shutil.copy2(dst, dst + ".bak")
+                    except Exception:
+                        pass
+                tmp = dst + ".tmp"
+                with open(tmp, "wb") as f:
+                    f.write(content)
+                os.replace(tmp, dst)
+                updated.append(rel)
+    except Exception as e:
+        return False, f"Ошибка распаковки архива: {e}", updated
+
+    if not updated:
+        return False, "В архиве не найдено файлов приложения для обновления", []
+    log(f"Обновление применено ({len(updated)} файлов): {', '.join(updated[:10])}")
+    return True, "Обновлено! Перезапустите приложение.", updated
+
+
+def _restart_app_async():
+    def _do():
+        time.sleep(0.5)
+        try:
+            _stop_llama_server()
+        except Exception:
+            pass
+        try:
+            args = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
+            subprocess.Popen(args, cwd=BASE_DIR, creationflags=_no_window_flags())
+        except Exception as e:
+            log(f"Ошибка перезапуска: {e}")
+        shutdown_later()
+    threading.Thread(target=_do, daemon=True).start()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "QwenChat/1.0"
     protocol_version = "HTTP/1.1"
@@ -4125,6 +4724,7 @@ class Handler(BaseHTTPRequestHandler):
             with state_lock:
                 s = dict(state)
             s["app"] = APP_ID
+            s["version"] = APP_VERSION
             s["idle_unload_min"] = store["settings"].get("idle_unload_min", 0)
             s["idle_seconds"] = int(time.time() - last_activity["t"])
             s["busy"] = gen_lock.locked()
@@ -4178,6 +4778,38 @@ class Handler(BaseHTTPRequestHandler):
                 st = dict(store["settings"])
                 st["auto_skills"] = skills_auto_enabled()
                 self._send(200, {"settings": st, "defaults": DEFAULT_SETTINGS, "presets": PRESETS})
+            return
+        if path == "/api/models/catalog":
+            self._send(200, get_models_catalog_payload())
+            return
+        if path == "/api/models/download/status":
+            with _dl_lock:
+                self._send(200, dict(_dl_state))
+            return
+        if path == "/api/update/check":
+            self._send(200, check_github_update())
+            return
+        if path.startswith("/api/files/") and path.endswith("/raw"):
+            fid = path[len("/api/files/"):-len("/raw")]
+            rec = load_upload(fid)
+            if not rec or not rec.get("image_file"):
+                self._send(404, {"ok": False, "message": "Изображение не найдено"})
+                return
+            img_path = os.path.join(UPLOADS_DIR, rec["image_file"])
+            if not os.path.isfile(img_path):
+                self._send(404, {"ok": False, "message": "Файл изображения не найден"})
+                return
+            with open(img_path, "rb") as f:
+                data = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", rec.get("image_mime") or "image/jpeg")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
             return
         if path.startswith("/api/files/"):
             fid = path[len("/api/files/"):]
@@ -4293,6 +4925,30 @@ class Handler(BaseHTTPRequestHandler):
                 alloc = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
             self._send(200 if ok else 409, {"ok": ok, "message": msg, "status": state["status"], "allocated_gb": alloc})
             return
+        if path == "/api/models/download":
+            body = self._json_body()
+            ok, msg, st_code = start_model_download(
+                catalog_id=str(body.get("catalog_id") or "").strip(),
+                raw_url=str(body.get("url") or "").strip(),
+                mmproj_url=str(body.get("mmproj_url") or "").strip(),
+            )
+            with _dl_lock:
+                dl = dict(_dl_state)
+            self._send(st_code, {"ok": ok, "message": msg, "download": dl})
+            return
+        if path == "/api/models/download/cancel":
+            _dl_cancel_event.set()
+            self._send(200, {"ok": True})
+            return
+        if path == "/api/update/apply":
+            body = self._json_body()
+            ok, msg, files = apply_github_update(str(body.get("zip_url") or "").strip())
+            self._send(200 if ok else 400, {"ok": ok, "message": msg, "updated_files": files})
+            return
+        if path == "/api/restart":
+            self._send(200, {"ok": True, "message": "Перезапускаю приложение..."})
+            _restart_app_async()
+            return
         if path == "/api/model/select":
             touch()
             body = self._json_body()
@@ -4361,7 +5017,7 @@ class Handler(BaseHTTPRequestHandler):
             name = os.path.basename(name.replace("\\", "/")) or "file"
             res = parse_file_bytes(name, data)
             try:
-                rec = save_upload(res)
+                rec = save_upload(res, raw_bytes=data)
                 cleanup_orphan_uploads()
             except Exception as e:
                 log("Не удалось сохранить файл в uploads: " + str(e))
@@ -4531,6 +5187,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/models/"):
+            fn = unquote(path[len("/api/models/"):])
+            ok, msg, st_code = delete_local_model_file(fn)
+            self._send(st_code, {"ok": ok, "message": msg})
+            return
         if path.startswith("/api/projects/"):
             pid = path[len("/api/projects/"):]
             with projects_lock:

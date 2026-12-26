@@ -21,7 +21,7 @@
 
 Qwen3-4B Desktop Chat is a local desktop chat app for **Qwen3-4B-Instruct-2507**. It runs fully offline on your own PC and opens in a browser app window. Two engines are available: fast **llama.cpp (GGUF)** and **Hugging Face Transformers**. On startup the app detects your hardware (NVIDIA CUDA, AMD/Intel Vulkan, or CPU only), picks GPU layers, context size and precision, and falls back to GPU+CPU or CPU instead of crashing when memory runs out. A live VRAM indicator warns you when video memory is almost full.
 
-Also included: web search without API keys, projects with a knowledge base, offline code highlighting with HTML/SVG/Mermaid preview, text-to-speech for answers, voice input, 17 built-in skills, and reading of DOCX, XLSX, PPTX, PDF, ZIP, CSV, code and image files.
+Also included: built-in **GGUF Model Manager** (curated catalog + any Hugging Face `.gguf` URL with live progress bar), **Vision mode** (`Qwen2.5-VL-3B` with `--mmproj` for screenshots and photos), **1-click GitHub Auto-Updater** (preserves your chats, projects and models), web search without API keys, projects with a knowledge base, offline code highlighting with HTML/SVG/Mermaid preview, text-to-speech for answers, voice input, 17 built-in skills, and reading of DOCX, XLSX, PPTX, PDF, ZIP, CSV, code and image files.
 
 ### Quick Start (Windows)
 
@@ -54,6 +54,9 @@ python qwen_app.py
 - **Проекты с базой знаний:** папки проектов со своими системными правилами и прикреплёнными документами (автоматический BM25-поиск по релевантным фрагментам).
 - **Подсветка кода и живое превью:** офлайн-подсветка синтаксиса (Python, JS/TS, HTML, CSS, JSON, Bash/PowerShell, C/C++, SQL) и кнопка **«Превью»** для `html`, `svg` и `mermaid` диаграмм прямо в окне чата.
 - **Озвучка ответов (TTS) и голосовой ввод:** кнопка *«Прослушать»* через встроенный синтез речи браузера/Windows (0 МБ VRAM).
+- **Менеджер GGUF-моделей прямо в приложении:** кнопка **«Модели»** в шапке — проверенный каталог (Qwen3-4B, Qwen2.5-VL-3B Vision, Qwen3-8B, DeepSeek-R1-7B) или любая прямая ссылка `.gguf` с Hugging Face, живой прогресс-бар, отмена и удаление.
+- **Зрение (Vision — скриншоты и фото):** автоматическая связка Vision-моделей с `mmproj*.gguf` в `llama-server`, миниатюры картинок в чате и распознавание скриншотов, конспектов и текста на изображениях.
+- **Автообновление с GitHub в 1 клик:** кнопка *«Проверить обновления»* в Настройках — сверяет версию с GitHub Releases и обновляет только файлы кода (с резервной копией `.bak`), не трогая чаты, проекты и модели.
 - **17 встроенных навыков** с автоподбором и закреплением, умное чтение файлов (DOCX, XLSX, PPTX, PDF, ZIP, CSV, код, изображения), 3 режима генерации, системный трей и горячая клавиша `Ctrl+Alt+Q`.
 
 ## Автоадаптация под видеокарты
