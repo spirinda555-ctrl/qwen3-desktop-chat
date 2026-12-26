@@ -248,6 +248,40 @@
   .stop .sq { width: 9px; height: 9px; background: currentColor; border-radius: 2px; }
   .foot-note { font-size: 11.5px; color: var(--muted); margin-top: 8px; padding-left: 4px; }
 
+  /* file cards */
+  .file-cards { display: flex; flex-direction: column; gap: 6px; margin-bottom: 6px; align-items: flex-end; max-width: 100%; }
+  .file-card { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 10px; padding: 7px 10px; max-width: 100%; }
+  .file-card .fc-icon { flex: none; width: 30px; height: 30px; border-radius: 7px; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 9.5px; font-weight: 600; font-family: var(--mono); text-transform: uppercase; overflow: hidden; }
+  .file-card .fc-main { min-width: 0; }
+  .file-card .fc-name { font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+  .file-card .fc-meta { font-size: 11.5px; color: var(--muted); font-family: var(--mono); }
+  .file-card .fc-prev { border: 0; background: transparent; color: var(--accent); font-size: 12px; padding: 2px 4px; }
+  .file-card .fc-prev:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .msg.user .content:empty { display: none; }
+  .read-note, .skills-note { margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+  .skills-note .sk { color: var(--text2); }
+  #preview-overlay .modal { width: 760px; max-height: calc(100vh - 60px); display: flex; flex-direction: column; }
+  #preview-text { overflow: auto; white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; color: var(--text2); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0; }
+  #skills-overlay .modal { width: 720px; max-height: calc(100vh - 60px); display: flex; flex-direction: column; }
+  .skills-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .skills-head h2 { margin: 0; }
+  .skills-sub { font-size: 12.5px; color: var(--muted); margin: 6px 0 12px; }
+  .switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text2); cursor: pointer; user-select: none; }
+  .switch input { accent-color: var(--accent); width: 16px; height: 16px; }
+  #skills-body { overflow: auto; padding-right: 4px; }
+  .sk-cat { font-size: 12px; color: var(--accent); font-weight: 600; margin: 14px 0 6px; letter-spacing: .02em; }
+  .sk-row { display: grid; grid-template-columns: 1fr auto auto auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; margin-bottom: 6px; background: var(--bg); }
+  .sk-row.off { opacity: .55; }
+  .sk-title { font-size: 13.5px; color: var(--text); }
+  .sk-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .sk-row label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text2); margin: 0; cursor: pointer; }
+  .sk-row input { accent-color: var(--accent); }
+  .sk-row .mini { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 0; }
+  .sk-row .mini:hover { color: var(--text); text-decoration: underline; }
+  #skill-form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 6px; }
+  #skill-form input[type=text] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 10px; font: inherit; outline: 0; }
+  #skill-form textarea { min-height: 90px; }
+
   /* modal */
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: none; align-items: center; justify-content: center; z-index: 20; }
   .overlay.show { display: flex; }
@@ -351,6 +385,7 @@
     <select id="model-select" title="Выбрать модель" aria-label="Модель"></select>
     <button class="top-btn" id="btn-role" title="Сменить роль модели: выбрать пресет или свой системный промпт">Сменить роль</button>
     <button class="top-btn" id="btn-clear" title="Удалить все сообщения текущего чата">Очистить чат</button>
+    <button class="top-btn" id="btn-skills" title="Навыки модели: автоподбор, включение и закрепление">Навыки</button>
     <button class="top-btn" id="btn-export" title="Сохранить текущий чат в файл .md">Экспорт .md</button>
   </div></div>
   <div id="feed"><div class="wrap" id="messages"></div></div>
@@ -604,11 +639,16 @@
     div.innerHTML = '<div class="avatar">' + av + '</div><div class="body"><div class="role">' + role + '</div><div class="content"></div></div>';
     const c = div.querySelector(".content");
     if (m.role === "user") {
-      c.textContent = m.content;
+      c.textContent = m.content || "";
+      if (m.attachments && m.attachments.length) {
+        c.insertAdjacentHTML("beforebegin", fileCardsHtml(m.attachments));
+      }
       div.querySelector(".body").insertAdjacentHTML("beforeend", '<div class="msg-actions"><button class="mini" data-act="edit">Изменить</button></div>');
     } else {
       c.innerHTML = renderMarkdown(m.content);
       div.querySelector(".body").insertAdjacentHTML("beforeend", statsHtml(m, isLast));
+      const notes = answerNotesHtml(m);
+      if (notes) div.querySelector(".body").insertAdjacentHTML("beforeend", notes);
       if (isLast) {
         div.querySelector(".body").insertAdjacentHTML("beforeend", '<div class="answer-actions">' +
           QA_LIST.map(q => '<button class="mini" data-act="qa" data-qa="' + q[0] + '">' + q[1] + '</button>').join("") + '</div>');
@@ -720,21 +760,27 @@
     if (busy || !modelReady) return;
     if (opts.text != null) text = String(opts.text).trim();
     if (!regenerate && editIndex == null && !text && !attachments.length) return;
-    if (editIndex != null && !text) return;
-    if (!regenerate && attachments.length) {
-      const blocks = attachments.map(a => "Файл: " + a.name + "\n```" + langOf(a.name) + "\n" + a.text.replace(/\s+$/, "") + "\n```");
-      text = (text ? text + "\n\n" : "") + blocks.join("\n\n");
-      attachments = []; renderAttachments();
+    const sentAtts = (!regenerate) ? attachments.slice() : [];
+    if (editIndex != null && !text) {
+      const em = currentChat && currentChat.messages[editIndex];
+      if (!(em && em.attachments && em.attachments.length) && !sentAtts.length) return;
     }
+    if (sentAtts.length) { attachments = []; renderAttachments(); }
 
     if (!currentChat) currentChat = { id: null, title: "Новый чат", messages: [] };
     if (editIndex != null) {
+      const prev = currentChat.messages[editIndex] || {};
+      const kept = (prev.attachments || []).concat(sentAtts.filter(a => !(prev.attachments || []).some(k => k.id === a.id)));
       currentChat.messages = currentChat.messages.slice(0, editIndex);
-      currentChat.messages.push({ role: "user", content: text });
+      const um = { role: "user", content: text };
+      if (kept.length) um.attachments = kept;
+      currentChat.messages.push(um);
     } else if (regenerate) {
       if (currentChat.messages.length && currentChat.messages[currentChat.messages.length - 1].role === "assistant") currentChat.messages.pop();
     } else {
-      currentChat.messages.push({ role: "user", content: text });
+      const um = { role: "user", content: text };
+      if (sentAtts.length) um.attachments = sentAtts.map(a => ({ id: a.id, name: a.name, kind: a.kind, size: a.size, chars: a.chars, chunks_count: a.chunks_count }));
+      currentChat.messages.push(um);
       input.value = ""; autoGrow();
     }
     renderChat();
@@ -760,7 +806,7 @@
     try {
       const resp = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: currentId, message: text, regenerate, edit_index: editIndex })
+        body: JSON.stringify({ chat_id: currentId, message: text, regenerate, edit_index: editIndex, attachments: sentAtts.map(a => a.id) })
       });
       if (!resp.ok) {
         let msg = "HTTP " + resp.status;
@@ -788,7 +834,7 @@
             } else if (ev.type === "done") {
               finished = true;
               acc = ev.text != null ? ev.text : acc;
-              currentChat.messages.push({ role: "assistant", content: acc, tokens: ev.tokens, tps: ev.tps, seconds: ev.seconds, stopped: ev.stopped });
+              currentChat.messages.push({ role: "assistant", content: acc, tokens: ev.tokens, tps: ev.tps, seconds: ev.seconds, stopped: ev.stopped, skills: ev.skills, file_read: ev.file_read });
             } else if (ev.type === "error") {
               finished = true;
               if (ev.text) { acc = ev.text; currentChat.messages.push({ role: "assistant", content: acc }); }
@@ -978,7 +1024,7 @@
       const n = document.createElement("span");
       const bits = [a.name];
       if (a.size != null) bits.push(fmtSize(a.size));
-      if (a.kind) bits.push(a.kind);
+      if (a.chars != null) bits.push(fmtChars(a.chars));
       n.textContent = bits.join(" · ");
       if (a.note) n.title = a.note;
       const b = document.createElement("button"); b.type = "button"; b.textContent = "×"; b.title = "Убрать"; b.dataset.i = i;
@@ -997,7 +1043,7 @@
         });
         const j = await resp.json();
         if (!resp.ok || j.ok === false) { toast(j.message || ("Не удалось прочитать " + f.name)); continue; }
-        attachments.push({ name: j.name || f.name, text: j.text || "", size: j.size != null ? j.size : f.size, kind: j.kind || "", note: j.note || "" });
+        attachments.push({ id: j.id, name: j.name || f.name, size: j.size != null ? j.size : f.size, kind: j.kind || "", note: j.note || "", chars: j.chars, chunks_count: j.chunks_count != null ? j.chunks_count : j.chunks, preview: j.preview || "" });
         if (j.note) toast(j.note);
       } catch (e) { toast("Не удалось прочитать " + f.name); }
     }
@@ -1027,7 +1073,9 @@
     if (!currentChat || !currentChat.messages.length) { toast("В этом чате пока нет сообщений"); return; }
     let md = "# " + (currentChat.title || "Чат") + "\n\n";
     for (const m of currentChat.messages) {
-      md += (m.role === "user" ? "## Вы" : "## Qwen3-4B") + "\n\n" + m.content + "\n\n";
+      md += (m.role === "user" ? "## Вы" : "## Qwen3-4B") + "\n\n";
+      if (m.attachments && m.attachments.length) md += m.attachments.map(a => "📎 " + a.name).join("\n") + "\n\n";
+      md += (m.content || "") + "\n\n";
     }
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
     const a = document.createElement("a");
@@ -1183,7 +1231,8 @@
       const b = e.target.closest("button"); if (!b) return;
       if (b.dataset.e === "cancel") { renderChat(); return; }
       const v = ta.value.trim();
-      if (!v) return;
+      const em = currentChat && currentChat.messages[idx];
+      if (!v && !(em && em.attachments && em.attachments.length)) return;
       send({ editIndex: idx, text: v });
     });
     ta.addEventListener("keydown", (e) => {
@@ -1229,6 +1278,136 @@
   document.addEventListener("dragleave", () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $("drop-zone").classList.remove("show"); });
   document.addEventListener("drop", () => { dragDepth = 0; $("drop-zone").classList.remove("show"); });
 
+  // ---------------- file cards, preview, notes
+  function fmtChars(n) {
+    if (n == null) return "";
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " симв.";
+  }
+  function extOf(name) {
+    const m = /\.([a-z0-9]{1,5})$/i.exec(name || "");
+    return m ? m[1].toUpperCase() : "ФАЙЛ";
+  }
+  function fileCardsHtml(list) {
+    return '<div class="file-cards">' + list.map(a => {
+      const meta = [];
+      if (a.kind) meta.push(esc(String(a.kind)));
+      if (a.size != null) meta.push(fmtSize(a.size));
+      if (a.chars != null) meta.push(fmtChars(a.chars));
+      if (a.chunks_count) meta.push(a.chunks_count + " фрагм.");
+      return '<div class="file-card"><div class="fc-icon">' + esc(extOf(a.name)) + '</div><div class="fc-main"><div class="fc-name" title="' + esc(a.name || "") + '">' + esc(a.name || "файл") + '</div><div class="fc-meta">' + meta.join(" · ") + '</div></div>' +
+        (a.id ? '<button type="button" class="fc-prev" data-fid="' + esc(a.id) + '">Превью</button>' : "") + '</div>';
+    }).join("") + "</div>";
+  }
+  function answerNotesHtml(m) {
+    let h = "";
+    if (m.file_read && m.file_read.length) {
+      h += '<div class="read-note">' + m.file_read.map(f => {
+        const how = f.mode === "full" ? "прочитан целиком" : ("прочитано " + f.used + " из " + f.total + " фрагментов" + (f.mode === "overview" ? ", обзор" : ", по вопросу"));
+        return esc(f.name || "файл") + ": " + how;
+      }).join("; ") + "</div>";
+    }
+    if (m.skills && m.skills.length) {
+      h += '<div class="skills-note">Навыки: ' + m.skills.map(sk => '<span class="sk">' + esc(sk.title || sk.name) + (sk.pinned ? " (закреплён)" : " (авто)") + '</span>').join(", ") + "</div>";
+    }
+    return h;
+  }
+  async function openPreview(fid) {
+    $("preview-title").textContent = "Файл";
+    $("preview-meta").textContent = "Загрузка…";
+    $("preview-text").textContent = "";
+    $("preview-overlay").classList.add("show");
+    try {
+      const j = await api("/api/files/" + encodeURIComponent(fid));
+      $("preview-title").textContent = j.name || "Файл";
+      $("preview-meta").textContent = [j.kind, fmtChars(j.chars), (j.chunks || 0) + " фрагм."].filter(Boolean).join(" · ") + (j.preview_truncated ? " · показана первая часть" : "");
+      $("preview-text").textContent = j.text || "(текст не извлечён)";
+    } catch (e) {
+      $("preview-meta").textContent = "Не удалось открыть файл: " + (e.message || e);
+    }
+  }
+  messagesEl.addEventListener("click", (e) => {
+    const b = e.target.closest(".fc-prev");
+    if (b && b.dataset.fid) openPreview(b.dataset.fid);
+  });
+  $("preview-close").addEventListener("click", () => $("preview-overlay").classList.remove("show"));
+  $("preview-overlay").addEventListener("click", (e) => { if (e.target === $("preview-overlay")) $("preview-overlay").classList.remove("show"); });
+
+  // ---------------- skills
+  let skillsData = { skills: [], auto_skills: true };
+  let editingSkill = null;
+  const CAT_ORDER = ["Текст и стиль", "Дизайн и UI", "Код и GitHub", "Файлы и учёба", "Презентации и видео", "Свои навыки"];
+  function renderSkills() {
+    const body = $("skills-body"); body.innerHTML = "";
+    $("skills-auto").checked = !!skillsData.auto_skills;
+    const groups = {};
+    (skillsData.skills || []).forEach(sk => { const c = sk.category || "Другие навыки"; (groups[c] = groups[c] || []).push(sk); });
+    const cats = Object.keys(groups).sort((a, b) => {
+      const ia = CAT_ORDER.indexOf(a), ib = CAT_ORDER.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b, "ru");
+    });
+    cats.forEach(c => {
+      const h = document.createElement("div"); h.className = "sk-cat"; h.textContent = c; body.appendChild(h);
+      groups[c].forEach(sk => {
+        const row = document.createElement("div"); row.className = "sk-row" + (sk.enabled ? "" : " off");
+        row.innerHTML = '<div><div class="sk-title">' + esc(sk.title || sk.name) + '</div><div class="sk-desc">' + esc(sk.description || "") + '</div></div>' +
+          '<label title="Навык доступен для автоподбора"><input type="checkbox" data-sk="' + esc(sk.name) + '" data-k="enabled"' + (sk.enabled ? " checked" : "") + '> Вкл</label>' +
+          '<label title="Всегда подключать этот навык"><input type="checkbox" data-sk="' + esc(sk.name) + '" data-k="pinned"' + (sk.pinned ? " checked" : "") + '> Закрепить</label>' +
+          '<span><button type="button" class="mini" data-edit="' + esc(sk.name) + '">Изменить</button>' + (sk.builtin ? "" : ' · <button type="button" class="mini" data-del="' + esc(sk.name) + '">Удалить</button>') + '</span>';
+        body.appendChild(row);
+      });
+    });
+  }
+  async function skillsApi(payload) {
+    const r = await api("/api/skills", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    skillsData = r; renderSkills();
+  }
+  async function openSkills() {
+    try { skillsData = await api("/api/skills"); } catch (e) { toast("Не удалось загрузить навыки"); return; }
+    renderSkills();
+    $("skills-overlay").classList.add("show");
+  }
+  $("btn-skills").addEventListener("click", openSkills);
+  $("skills-close").addEventListener("click", () => { $("skills-overlay").classList.remove("show"); $("skill-form").style.display = "none"; $("skill-save").style.display = "none"; });
+  $("skills-overlay").addEventListener("click", (e) => { if (e.target === $("skills-overlay")) $("skills-overlay").classList.remove("show"); });
+  $("skills-auto").addEventListener("change", () => skillsApi({ action: "auto", auto_skills: $("skills-auto").checked }).catch(() => toast("Не удалось сохранить")));
+  $("skills-body").addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t.dataset || !t.dataset.sk) return;
+    const p = { action: "update", name: t.dataset.sk }; p[t.dataset.k] = t.checked;
+    skillsApi(p).catch(() => toast("Не удалось сохранить"));
+  });
+  $("skills-body").addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.del) {
+      if (!confirm("Удалить навык " + b.dataset.del + "?")) return;
+      skillsApi({ action: "delete", name: b.dataset.del }).catch(() => toast("Не удалось удалить"));
+    } else if (b.dataset.edit) {
+      const sk = (skillsData.skills || []).find(x => x.name === b.dataset.edit); if (!sk) return;
+      editingSkill = sk.name;
+      $("sk-title").value = sk.title || ""; $("sk-cat").value = sk.category || ""; $("sk-desc").value = sk.description || "";
+      $("sk-trig").value = (sk.triggers || []).join(", "); $("sk-content").value = sk.content || "";
+      $("skill-form").style.display = ""; $("skill-save").style.display = "";
+      $("skill-form").scrollIntoView({ block: "nearest" });
+    }
+  });
+  $("skill-new").addEventListener("click", () => {
+    editingSkill = null;
+    ["sk-title", "sk-cat", "sk-desc", "sk-trig", "sk-content"].forEach(id => $(id).value = "");
+    $("sk-cat").value = "Свои навыки";
+    $("skill-form").style.display = ""; $("skill-save").style.display = "";
+    $("sk-title").focus();
+  });
+  $("skill-save").addEventListener("click", async () => {
+    const p = { title: $("sk-title").value.trim(), category: $("sk-cat").value.trim(), description: $("sk-desc").value.trim(), triggers: $("sk-trig").value, content: $("sk-content").value.trim() };
+    if (!p.content) { toast("Напишите инструкцию навыка"); return; }
+    p.action = editingSkill ? "update" : "create";
+    if (editingSkill) p.name = editingSkill;
+    try {
+      await skillsApi(p);
+      $("skill-form").style.display = "none"; $("skill-save").style.display = "none";
+    } catch (e) { toast("Не удалось сохранить навык"); }
+  });
+
   // init
   (async function init() {
     await pollStatus();
@@ -1242,5 +1421,28 @@
   })();
 })();
 </script>
+<div class="overlay" id="preview-overlay">
+  <div class="modal">
+    <h2 id="preview-title">Файл</h2>
+    <div class="skills-sub" id="preview-meta"></div>
+    <pre id="preview-text"></pre>
+    <div class="modal-actions"><button type="button" class="top-btn" id="preview-close">Закрыть</button></div>
+  </div>
+</div>
+<div class="overlay" id="skills-overlay">
+  <div class="modal">
+    <div class="skills-head"><h2>Навыки</h2><label class="switch"><input type="checkbox" id="skills-auto"> Автоподбор</label></div>
+    <div class="skills-sub">При автоподборе под каждый запрос сами включаются 1–2 подходящих навыка. Закреплённые работают всегда. Применённые навыки видны под ответом.</div>
+    <div id="skills-body"></div>
+    <div id="skill-form" style="display:none">
+      <label for="sk-title">Название</label><input type="text" id="sk-title">
+      <label for="sk-cat">Категория</label><input type="text" id="sk-cat" placeholder="Свои навыки">
+      <label for="sk-desc">Для чего нужен</label><input type="text" id="sk-desc">
+      <label for="sk-trig">Слова-триггеры через запятую</label><input type="text" id="sk-trig">
+      <label for="sk-content">Инструкция для модели</label><textarea id="sk-content"></textarea>
+    </div>
+    <div class="modal-actions"><button type="button" class="top-btn" id="skill-new">+ Новый навык</button><button type="button" class="top-btn" id="skill-save" style="display:none">Сохранить навык</button><button type="button" class="top-btn" id="skills-close">Закрыть</button></div>
+  </div>
+</div>
 </body>
 </html>

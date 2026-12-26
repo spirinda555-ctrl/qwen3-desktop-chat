@@ -22,6 +22,7 @@ import traceback
 import subprocess
 import webbrowser
 import urllib.request
+import re
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
@@ -265,6 +266,12 @@ def sanitize_settings(s):
     mid = s.get("model_id", "clean")
     out["model_id"] = mid if isinstance(mid, str) and mid.strip() else "clean"
     out["model_id"] = out["model_id"].strip()[:120]
+    if "auto_skills" in s:
+        out["auto_skills"] = bool(s.get("auto_skills"))
+    elif "skills_auto" in s:
+        out["auto_skills"] = bool(s.get("skills_auto"))
+    else:
+        out["auto_skills"] = True
     return out
 
 
@@ -594,7 +601,7 @@ def extract_pdf_text(data):
 
 # ---------------------------------------------------------------- universal file parser
 MAX_UPLOAD_BYTES = 60 * 1024 * 1024
-MAX_EXTRACT_CHARS = 60000
+MAX_EXTRACT_CHARS = 400000   # извлечённый текст хранится целиком; в модель идут только нужные фрагменты
 ARCHIVE_MAX_TOTAL = 200 * 1024 * 1024
 ARCHIVE_MAX_MEMBER = 20 * 1024 * 1024
 ARCHIVE_MAX_FILES = 500
@@ -2156,13 +2163,641 @@ def parse_file_bytes(name, data, depth=0):
     if len(text) > MAX_EXTRACT_CHARS:
         text = text[:MAX_EXTRACT_CHARS]
         truncated = True
-        note = (note + " " if note else "") + "Текст файла обрезан до " + str(MAX_EXTRACT_CHARS) + " символов, чтобы поместиться в контекст модели."
+        note = (note + " " if note else "") + "Текст файла обрезан до " + str(MAX_EXTRACT_CHARS) + " символов, текст сохранён частично."
     return {"ok": True, "name": name, "text": text, "kind": kind, "note": note.strip(),
             "truncated": truncated, "size": len(data), "chars": len(text)}
 
 
+
+# ---------------------------------------------------------------- smart file reading
+UPLOADS_DIR = os.path.join(BASE_DIR, "uploads")
+SMALL_FILE_CHARS = 5000          # файлы до этого размера передаются модели целиком
+FILE_CONTEXT_BUDGET = 7200       # максимум символов фрагментов файлов в одном запросе
+RETRIEVE_TOP_K = 6
+UPLOAD_ORPHAN_SECONDS = 24 * 3600
+_FID_RE = re.compile(r"^[0-9a-f]{8,32}$")
+uploads_lock = threading.RLock()
+_upload_cache = {}
+
+
+def _upload_path(fid):
+    return os.path.join(UPLOADS_DIR, fid + ".json")
+
+
+def _is_heading(line):
+    s = line.strip()
+    if not s or len(s) > 120:
+        return False
+    if s.startswith("#"):
+        return True
+    if re.match(r"^(раздел|глава|часть|section|chapter|слайд|slide|лист|sheet|таблица)\b", s, re.I):
+        return True
+    if re.match(r"^\d{1,3}(\.\d{1,3})*[.)]?\s+\S", s) and not s.endswith((".", ",", ";")):
+        return True
+    if re.match(r"^(===|---|\[).{0,110}$", s) and len(s) < 100:
+        return True
+    letters = [ch for ch in s if ch.isalpha()]
+    if len(letters) >= 4 and all(ch.isupper() for ch in letters) and len(s) <= 80:
+        return True
+    return False
+
+
+def split_into_chunks(text, target=1050, max_len=1250, overlap=140):
+    """Режет текст на фрагменты по абзацам/разделам ~900–1200 символов с перекрытием."""
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return []
+    # единицы: абзацы; заголовок начинает новую единицу
+    units = []
+    for para in re.split(r"\n\s*\n", text):
+        para = para.strip("\n")
+        if not para.strip():
+            continue
+        cur = []
+        for line in para.split("\n"):
+            if cur and _is_heading(line):
+                units.append("\n".join(cur))
+                cur = []
+            cur.append(line)
+        if cur:
+            units.append("\n".join(cur))
+    # слишком длинные единицы режем по строкам/предложениям
+    pieces = []
+    for u in units:
+        if len(u) <= max_len:
+            pieces.append(u)
+            continue
+        buf = ""
+        parts = []
+        for line in u.split("\n"):
+            if len(line) > max_len:
+                parts.extend(s for s in re.split(r"(?<=[.!?])\s+", line) if s)
+            else:
+                parts.append(line)
+        for p in parts:
+            while len(p) > max_len:
+                pieces.append(p[:max_len])
+                p = p[max_len - overlap:]
+            if buf and len(buf) + 1 + len(p) > max_len:
+                pieces.append(buf)
+                buf = p
+            else:
+                buf = buf + "\n" + p if buf else p
+        if buf:
+            pieces.append(buf)
+    chunks = []
+    buf = ""
+    for p in pieces:
+        starts_section = _is_heading(p.split("\n", 1)[0])
+        if buf and (len(buf) + 2 + len(p) > max_len or (starts_section and len(buf) >= target * 0.6)):
+            chunks.append(buf.strip())
+            tail = buf[-overlap:]
+            cut = tail.find(" ")
+            if 0 <= cut < len(tail) - 20:
+                tail = tail[cut + 1:]
+            buf = (tail.strip() + "\n\n" + p) if (tail.strip() and not starts_section) else p
+        else:
+            buf = buf + "\n\n" + p if buf else p
+    if buf.strip():
+        chunks.append(buf.strip())
+    # крошечный хвост приклеиваем к предыдущему, если влезает
+    if len(chunks) >= 2 and len(chunks[-1]) < 200 and len(chunks[-2]) + len(chunks[-1]) <= max_len + 200:
+        chunks[-2] = chunks[-2] + "\n\n" + chunks[-1]
+        chunks.pop()
+    return chunks
+
+
+def chunk_heading(chunk):
+    for line in chunk.split("\n")[:3]:
+        if _is_heading(line):
+            return line.strip().lstrip("#").strip()[:120]
+    first = next((l.strip() for l in chunk.split("\n") if l.strip()), "")
+    return first[:80]
+
+
+def file_outline(text, limit=45):
+    heads = []
+    for line in (text or "").split("\n"):
+        if _is_heading(line):
+            h = line.strip().lstrip("#").strip()[:100]
+            if h and (not heads or heads[-1] != h):
+                heads.append(h)
+        if len(heads) >= limit:
+            break
+    return heads
+
+
+def save_upload(res):
+    """Сохраняет извлечённый текст и фрагменты в uploads/<id>.json, возвращает метаданные."""
+    text = res.get("text") or ""
+    chunks = split_into_chunks(text)
+    fid = uuid.uuid4().hex[:16]
+    rec = {
+        "id": fid, "name": res.get("name") or "file", "kind": res.get("kind") or "",
+        "size": res.get("size"), "chars": len(text), "note": res.get("note") or "",
+        "truncated": bool(res.get("truncated")), "created": time.time(),
+        "text": text,
+        "chunks": [{"i": i, "heading": chunk_heading(c), "text": c} for i, c in enumerate(chunks)],
+        "outline": file_outline(text),
+    }
+    os.makedirs(UPLOADS_DIR, exist_ok=True)
+    with uploads_lock:
+        tmp = _upload_path(fid) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        os.replace(tmp, _upload_path(fid))
+        _upload_cache[fid] = rec
+    return rec
+
+
+def load_upload(fid):
+    if not isinstance(fid, str) or not _FID_RE.match(fid):
+        return None
+    with uploads_lock:
+        if fid in _upload_cache:
+            return _upload_cache[fid]
+        p = _upload_path(fid)
+        if not os.path.isfile(p):
+            return None
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                rec = json.load(f)
+        except Exception:
+            return None
+        _upload_cache[fid] = rec
+        return rec
+
+
+def upload_meta(rec):
+    text = rec.get("text") or ""
+    preview = text[:700]
+    return {"ok": True, "id": rec["id"], "name": rec.get("name"), "kind": rec.get("kind"),
+            "size": rec.get("size"), "chars": rec.get("chars", len(text)),
+            "chunks": len(rec.get("chunks") or []), "chunks_count": len(rec.get("chunks") or []),
+            "preview": preview, "note": rec.get("note") or "", "truncated": bool(rec.get("truncated"))}
+
+
+def attachment_meta(rec):
+    m = upload_meta(rec)
+    return {"id": m["id"], "name": m["name"], "kind": m["kind"], "size": m["size"],
+            "chars": m["chars"], "chunks_count": m["chunks_count"]}
+
+
+def resolve_attachments(raw):
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for a in raw[:20]:
+        fid = a.get("id") if isinstance(a, dict) else a
+        rec = load_upload(fid) if isinstance(fid, str) else None
+        if rec and all(x["id"] != rec["id"] for x in out):
+            out.append(attachment_meta(rec))
+    return out
+
+
+def referenced_upload_ids(exclude_chat=None):
+    ids = set()
+    for c in store["chats"]:
+        if exclude_chat is not None and c.get("id") == exclude_chat:
+            continue
+        for m in c.get("messages", []):
+            for a in m.get("attachments") or []:
+                if isinstance(a, dict) and a.get("id"):
+                    ids.add(a["id"])
+    return ids
+
+
+def delete_uploads(ids, keep=None):
+    keep = keep or set()
+    n = 0
+    with uploads_lock:
+        for fid in ids:
+            if fid in keep or not isinstance(fid, str) or not _FID_RE.match(fid):
+                continue
+            try:
+                os.remove(_upload_path(fid))
+                n += 1
+            except Exception:
+                pass
+            _upload_cache.pop(fid, None)
+    return n
+
+
+def chat_upload_ids(chat):
+    ids = set()
+    for m in (chat or {}).get("messages", []):
+        for a in m.get("attachments") or []:
+            if isinstance(a, dict) and a.get("id"):
+                ids.add(a["id"])
+    return ids
+
+
+def cleanup_orphan_uploads():
+    """Удаляет загруженные, но так и не отправленные файлы старше суток."""
+    if not os.path.isdir(UPLOADS_DIR):
+        return
+    with store_lock:
+        used = referenced_upload_ids()
+    now = time.time()
+    for fn in os.listdir(UPLOADS_DIR):
+        if not fn.endswith(".json"):
+            continue
+        fid = fn[:-5]
+        if fid in used:
+            continue
+        p = os.path.join(UPLOADS_DIR, fn)
+        try:
+            if now - os.path.getmtime(p) > UPLOAD_ORPHAN_SECONDS:
+                delete_uploads([fid])
+        except Exception:
+            pass
+
+
+# --- поиск по фрагментам (BM25, русский + английский)
+_RU_SUFFIXES = sorted([
+    "иями", "ями", "ами", "ого", "его", "ому", "ему", "ыми", "ими", "ться", "ешь", "ишь",
+    "ала", "яла", "али", "яли", "ует", "уют", "ает", "ают", "ени", "ения", "ение", "ений",
+    "ов", "ев", "ей", "ий", "ый", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ым", "им",
+    "ом", "ем", "ах", "ях", "ую", "юю", "ам", "ям", "ах", "ть", "ла", "ло", "ли", "ет",
+    "ут", "ют", "ит", "ат", "ят", "ия", "ии", "ию", "ья", "ью",
+    "а", "я", "о", "е", "ы", "и", "у", "ю", "й", "ь",
+], key=len, reverse=True)
+_EN_SUFFIXES = ["ingly", "edly", "ing", "ies", "ied", "ed", "es", "ly", "s"]
+_STOP = set("""
+и в во не что он на я с со как а то все она так его но да ты к у же вы за бы по только ее её мне было вот
+от меня еще ещё нет о из ему теперь когда даже ну вдруг ли если уже или ни быть был него до вас нибудь опять
+уж вам ведь там потом себя ничего ей может они тут где есть надо ней для мы тебя их чем была сам чтоб без
+будто чего раз тоже себе под будет ж тогда кто этот того потому этого какой совсем ним здесь этом один почти
+мой тем чтобы нее неё сейчас были куда зачем всех никогда можно при наконец два об другой хоть после над
+больше тот через эти нас про всего них какая много разве три эту моя впрочем хорошо свою этой перед иногда
+лучше чуть том нельзя такой им более всегда конечно всю между это файл файле файла файлу документ документе
+the a an and or of to in on at for is are was were be been it this that with as by from what which who how
+please tell me about file document
+""".split())
+
+
+def _stem(w):
+    w = w.lower().replace("ё", "е")
+    if w.isdigit() or len(w) <= 3:
+        return w
+    if re.search(r"[а-я]", w):
+        for s in _RU_SUFFIXES:
+            if w.endswith(s) and len(w) - len(s) >= 3:
+                return w[:-len(s)]
+        return w
+    for s in _EN_SUFFIXES:
+        if w.endswith(s) and len(w) - len(s) >= 3:
+            return w[:-len(s)]
+    return w
+
+
+def search_tokens(text, keep_stop=False):
+    out = []
+    for w in re.findall(r"[0-9A-Za-zА-Яа-яЁё]+", text or ""):
+        lw = w.lower().replace("ё", "е")
+        if not keep_stop and lw in _STOP:
+            continue
+        out.append(_stem(lw))
+    return out
+
+
+_GENERAL_RE = re.compile(
+    r"(о\s+ч[её]м|про\s+что|переска|кратк\w*\s+(содержан|пересказ|изложен)|содержани|резюм|summary|summar|"
+    r"проанализир|анализ|обзор|конспект|выжимк|основн\w*\s+(мысл|иде|тезис|положен)|"
+    r"опиши\s+(этот\s+|мне\s+)?(файл|документ|текст)|что\s+(в|за)\s+(этом\s+)?(файле|документе)|"
+    r"прочитай|структур|план\s+документ|ключев\w*\s+(мысл|момент|тезис)|в\s+целом|целиком|весь\s+(файл|документ))",
+    re.I)
+
+
+def _section_numbers(query):
+    nums = set()
+    for m in re.finditer(r"(?:раздел\w*|глав\w*|пункт\w*|част\w*|section|chapter|part|№|#)\s*(\d{1,3})", query or "", re.I):
+        nums.add(m.group(1))
+    return nums
+
+
+def bm25_rank(query_tokens, docs_tokens, k1=1.5, b=0.75):
+    import math
+    from collections import Counter
+    n = len(docs_tokens)
+    if not n or not query_tokens:
+        return [0.0] * n
+    avgdl = sum(len(d) for d in docs_tokens) / n or 1.0
+    df = Counter()
+    for d in docs_tokens:
+        df.update(set(d))
+    scores = []
+    qset = list(dict.fromkeys(query_tokens))
+    for d in docs_tokens:
+        tf = Counter(d)
+        dl = len(d) or 1
+        s = 0.0
+        for t in qset:
+            f = tf.get(t, 0)
+            if not f:
+                continue
+            idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+            s += idf * f * (k1 + 1) / (f + k1 * (1 - b + b * dl / avgdl))
+        scores.append(s)
+    return scores
+
+
+def _even_indices(n, k):
+    if n <= k:
+        return list(range(n))
+    if k <= 1:
+        return [0]
+    idx = sorted(set(int(round(i * (n - 1) / (k - 1))) for i in range(k)))
+    return idx
+
+
+def select_file_context(files, query):
+    """files: список записей uploads. Возвращает (текст_контекста, статистика)."""
+    stats = []
+    blocks = []
+    total_chars = sum(len(f.get("text") or "") for f in files)
+    q = (query or "").strip()
+    general = (not q) or bool(_GENERAL_RE.search(q))
+    qtok = search_tokens(q)
+    sec_nums = _section_numbers(q)
+
+    if total_chars <= SMALL_FILE_CHARS:
+        for f in files:
+            ch = f.get("chunks") or []
+            blocks.append("=== Файл: " + str(f.get("name")) + " (полностью) ===\n" + (f.get("text") or "").strip())
+            stats.append({"id": f["id"], "name": f.get("name"), "used": len(ch), "total": len(ch), "mode": "full"})
+        return "\n\n".join(blocks), stats
+
+    # собираем все фрагменты всех файлов
+    pool = []
+    for fi, f in enumerate(files):
+        for c in f.get("chunks") or []:
+            pool.append((fi, c))
+    docs = [search_tokens((c.get("heading") or "") + "\n" + c.get("text", "")) for _, c in pool]
+    scores = bm25_rank(qtok, docs)
+    for j, (fi, c) in enumerate(pool):
+        head = (c.get("heading") or "")
+        htok = set(search_tokens(head))
+        if qtok and htok:
+            scores[j] += 0.8 * len(htok & set(qtok))
+        if sec_nums:
+            m = re.match(r"^\D{0,12}?(\d{1,3})\b", head)
+            if m and m.group(1) in sec_nums:
+                scores[j] += 6.0
+        # имя файла в запросе
+        ntok = set(search_tokens(os.path.splitext(str(files[fi].get("name") or ""))[0]))
+        if ntok and qtok and ntok & set(qtok) and len(files) > 1:
+            scores[j] += 0.5
+    best = max(scores) if scores else 0.0
+    matched = sum(1 for s in scores if s > 0)
+    use_general = general or best < 1.2 or not qtok
+
+    chosen = {}  # fi -> list of chunk indices
+    if not use_general:
+        order = sorted(range(len(pool)), key=lambda j: scores[j], reverse=True)
+        budget = FILE_CONTEXT_BUDGET
+        picked = 0
+        for j in order:
+            if picked >= RETRIEVE_TOP_K or scores[j] <= 0:
+                break
+            fi, c = pool[j]
+            ln = len(c.get("text", "")) + 40
+            if ln > budget:
+                continue
+            budget -= ln
+            chosen.setdefault(fi, []).append(c["i"])
+            picked += 1
+        # если нашли мало — добираем соседей лучшего фрагмента
+        if picked and picked < 3 and order:
+            j0 = order[0]
+            fi, c = pool[j0]
+            chs = files[fi].get("chunks") or []
+            for nb in (c["i"] + 1, c["i"] - 1):
+                if 0 <= nb < len(chs) and nb not in chosen.get(fi, []) and len(chs[nb]["text"]) + 40 <= budget:
+                    chosen.setdefault(fi, []).append(nb)
+                    budget -= len(chs[nb]["text"]) + 40
+        mode = "relevant"
+    else:
+        mode = "overview"
+        per_file_budget = FILE_CONTEXT_BUDGET // max(1, len(files))
+        for fi, f in enumerate(files):
+            chs = f.get("chunks") or []
+            if not chs:
+                continue
+            avg = sum(len(c["text"]) for c in chs) / len(chs) + 30
+            k = max(2, min(RETRIEVE_TOP_K, int(per_file_budget // avg)))
+            outline_len = sum(len(h) + 3 for h in (f.get("outline") or []))
+            k = max(2, min(k, int(max(per_file_budget - outline_len, 1500) // avg)))
+            chosen[fi] = _even_indices(len(chs), k)
+
+    for fi, f in enumerate(files):
+        chs = f.get("chunks") or []
+        ids = sorted(set(chosen.get(fi, [])))
+        lines = ["=== Файл: " + str(f.get("name")) + " (" + str(f.get("kind") or "файл") + ", "
+                 + str(f.get("chars", 0)) + " символов, фрагментов: " + str(len(chs)) + ") ==="]
+        outline = f.get("outline") or []
+        if outline and (mode == "overview" or len(files) >= 1) and len(chs) > 1:
+            ol = "; ".join(outline[:40])
+            lines.append("Структура (заголовки): " + ol[:1800])
+        if len(f.get("text") or "") <= SMALL_FILE_CHARS:
+            lines.append((f.get("text") or "").strip())
+            ids = list(range(len(chs)))
+            fmode = "full"
+        else:
+            fmode = mode
+            for ci in ids:
+                c = chs[ci]
+                lines.append("[фрагмент " + str(ci + 1) + " из " + str(len(chs)) + "]\n" + c["text"])
+            if not ids:
+                lines.append("(по этому вопросу подходящих фрагментов не найдено)")
+        blocks.append("\n\n".join(lines))
+        stats.append({"id": f["id"], "name": f.get("name"), "used": len(ids), "total": len(chs), "mode": fmode})
+    return "\n\n".join(blocks), stats
+
+
+def chat_files_for_prompt(msgs):
+    files = []
+    seen = set()
+    for m in msgs:
+        if m.get("role") != "user":
+            continue
+        for a in m.get("attachments") or []:
+            fid = a.get("id") if isinstance(a, dict) else None
+            if fid and fid not in seen:
+                seen.add(fid)
+                rec = load_upload(fid)
+                if rec:
+                    files.append(rec)
+    return files
+
+
+# ---------------------------------------------------------------- skills
+SKILLS_DIR = os.path.join(BASE_DIR, "skills")
+MAX_AUTO_SKILLS = 2
+MAX_SKILL_CHARS = 1600
+skills_lock = threading.RLock()
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,63}$")
+
+
+def _parse_frontmatter(raw):
+    meta, body = {}, raw
+    text = raw.lstrip("\ufeff")
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end > 0:
+            head = text[3:end]
+            body = text[end + 4:].lstrip("\n")
+            for line in head.split("\n"):
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                meta[k.strip().lower()] = v.strip().strip('"').strip("'")
+    return meta, body.strip()
+
+
+def _as_bool(v, default=True):
+    if isinstance(v, bool):
+        return v
+    if v is None or v == "":
+        return default
+    return str(v).strip().lower() in ("1", "true", "yes", "on", "да")
+
+
+def _split_triggers(v):
+    if isinstance(v, list):
+        items = v
+    else:
+        s = str(v or "").strip()
+        if s.startswith("[") and s.endswith("]"):
+            s = s[1:-1]
+        items = s.split(",")
+    out = []
+    for t in items:
+        t = str(t).strip().strip('"').strip("'").lower()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def load_skills():
+    out = []
+    if not os.path.isdir(SKILLS_DIR):
+        return out
+    with skills_lock:
+        for fn in sorted(os.listdir(SKILLS_DIR)):
+            if not fn.lower().endswith(".md"):
+                continue
+            try:
+                with open(os.path.join(SKILLS_DIR, fn), "r", encoding="utf-8") as f:
+                    raw = f.read()
+            except Exception:
+                continue
+            meta, body = _parse_frontmatter(raw)
+            name = (meta.get("name") or os.path.splitext(fn)[0]).strip().lower()
+            if not _SKILL_NAME_RE.match(name):
+                continue
+            out.append({
+                "name": name, "file": fn,
+                "title": meta.get("title") or name,
+                "description": meta.get("description") or "",
+                "category": meta.get("category") or "Другие навыки",
+                "triggers": _split_triggers(meta.get("triggers")),
+                "enabled": _as_bool(meta.get("enabled"), True),
+                "pinned": _as_bool(meta.get("pinned"), False),
+                "builtin": _as_bool(meta.get("builtin"), True),
+                "content": body,
+            })
+    return out
+
+
+def save_skill(sk):
+    os.makedirs(SKILLS_DIR, exist_ok=True)
+    fn = sk.get("file") or (sk["name"] + ".md")
+    def q(s):
+        return str(s or "").replace("\n", " ").strip()
+    head = ["---", "name: " + sk["name"], "title: " + q(sk.get("title")),
+            "category: " + q(sk.get("category") or "Другие навыки"),
+            "description: " + q(sk.get("description")),
+            "triggers: " + ", ".join(sk.get("triggers") or []),
+            "enabled: " + ("true" if sk.get("enabled", True) else "false"),
+            "pinned: " + ("true" if sk.get("pinned") else "false"),
+            "builtin: " + ("true" if sk.get("builtin", False) else "false"),
+            "---", ""]
+    with skills_lock:
+        tmp = os.path.join(SKILLS_DIR, fn + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(head) + (sk.get("content") or "").strip() + "\n")
+        os.replace(tmp, os.path.join(SKILLS_DIR, fn))
+
+
+def skills_auto_enabled():
+    return bool(store["settings"].get("auto_skills", store["settings"].get("skills_auto", True)))
+
+
+def _trigger_hits(trigger, text_low):
+    t = trigger.replace("ё", "е")
+    if not t:
+        return False
+    if len(t) <= 3 or " " in t:
+        return re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)" if len(t) <= 3 else re.escape(t), text_low) is not None
+    return re.search(r"(?<!\w)" + re.escape(t), text_low) is not None
+
+
+def select_skills(query, has_files=False):
+    """Закреплённые навыки + до MAX_AUTO_SKILLS автоподобранных. Возвращает список навыков."""
+    skills = load_skills()
+    by_name = {s["name"]: s for s in skills}
+    chosen = [s for s in skills if s["enabled"] and s["pinned"]]
+    names = {s["name"] for s in chosen}
+    low = (query or "").lower().replace("ё", "е")
+    if skills_auto_enabled():
+        scored = []
+        for s in skills:
+            if not s["enabled"] or s["name"] in names or s["name"] == "doc-analyst":
+                continue
+            hits = [t for t in s["triggers"] if _trigger_hits(t, low)]
+            if hits:
+                scored.append((sum(len(h) for h in hits) + 2 * len(hits), s))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        # правка текста: «без воды» здесь про стиль, а не про короткий ответ
+        edit_names = {"humanizer-ru", "slopmonster-ru", "slopmonster"}
+        if any(s["name"] in edit_names for _, s in scored) and not re.search(r"коротк|кратк|суть|caveman", low):
+            scored = [(sc, s) for sc, s in scored if s["name"] != "caveman"]
+        for _, s in scored[:MAX_AUTO_SKILLS]:
+            chosen.append(s)
+            names.add(s["name"])
+        da = by_name.get("doc-analyst")
+        if has_files and da and da["enabled"] and "doc-analyst" not in names:
+            chosen.append(da)
+    return chosen
+
+
+def skills_prompt_block(chosen):
+    if not chosen:
+        return ""
+    parts = ["Подключённые навыки. Следуй их правилам в этом ответе:"]
+    for s in chosen:
+        body = (s.get("content") or "").strip()
+        if len(body) > MAX_SKILL_CHARS:
+            body = body[:MAX_SKILL_CHARS].rsplit("\n", 1)[0]
+        parts.append("### " + (s.get("title") or s["name"]) + "\n" + body)
+    return "\n\n".join(parts)
+
+
+def skill_public(s):
+    return {k: s[k] for k in ("name", "title", "description", "category", "triggers", "enabled", "pinned", "builtin", "content")}
+
+LAST_PROMPT_INFO = threading.local()
+
+
 def build_prompt_messages(chat):
-    msgs = [m for m in chat.get("messages", []) if m.get("role") in ("user", "assistant")]
+    """Собирает промпт: системный промпт + навыки + скрытый контекст файлов + история.
+
+    Текст файлов никогда не хранится в сообщениях чата: он лежит в uploads/ и
+    подмешивается только сюда, причём для больших файлов — лишь нужные фрагменты.
+    """
+    all_msgs = [m for m in chat.get("messages", []) if m.get("role") in ("user", "assistant")]
+    msgs = all_msgs
     limit = MAX_HISTORY_PAIRS * 2
     if len(msgs) > limit:
         msgs = msgs[-limit:]
@@ -2170,12 +2805,68 @@ def build_prompt_messages(chat):
     while msgs and msgs[0].get("role") != "user":
         msgs = msgs[1:]
     sys_prompt = (store["settings"].get("system_prompt") or "").strip()
+
+    last_user_idx = None
+    for i in range(len(msgs) - 1, -1, -1):
+        if msgs[i].get("role") == "user":
+            last_user_idx = i
+            break
+    query = (msgs[last_user_idx].get("content") or "") if last_user_idx is not None else ""
+
+    # файлы всего чата (в том числе прикреплённые раньше), чтобы работали повторные вопросы
+    files = chat_files_for_prompt(all_msgs)
+    file_block, file_stats = "", []
+    if files:
+        rq = query
+        if len(search_tokens(rq)) < 3:
+            prev_users = [m.get("content") or "" for m in all_msgs[:-1] if m.get("role") == "user"]
+            if prev_users:
+                rq = prev_users[-1] + " " + rq
+        file_block, file_stats = select_file_context(files, rq)
+
+    chosen = select_skills(query, has_files=bool(files))
+    skill_block = skills_prompt_block(chosen)
+
     out = []
-    if sys_prompt:
-        out.append({"role": "system", "content": sys_prompt})
-    for m in msgs:
-        out.append({"role": m["role"], "content": m.get("content", "")})
+    system_parts = [p for p in (sys_prompt, skill_block) if p]
+    if system_parts:
+        out.append({"role": "system", "content": "\n\n".join(system_parts)})
+    for i, m in enumerate(msgs):
+        content = m.get("content", "") or ""
+        if m.get("role") == "user":
+            atts = [a for a in (m.get("attachments") or []) if isinstance(a, dict)]
+            if atts:
+                names = ", ".join(str(a.get("name")) for a in atts)
+                content = (content + "\n\n" if content.strip() else "") + "[Прикреплён файл: " + names + "]"
+            if i == last_user_idx and not content.strip():
+                content = "Прочитай прикреплённый файл и кратко расскажи, о чём он."
+        out.append({"role": m["role"], "content": content})
+
+    if file_block and last_user_idx is not None:
+        # индекс в out: смещение из-за системного сообщения
+        off = 1 if out and out[0]["role"] == "system" else 0
+        j = last_user_idx + off
+        hidden = ("[Скрытый контекст из прикреплённых файлов. Пользователь его не видит, не пересказывай его целиком без просьбы.]\n"
+                  + file_block + "\n[Конец контекста файлов]\n\n")
+        out[j] = {"role": "user", "content": hidden + out[j]["content"]}
+    elif files and last_user_idx is None:
+        pass
+
+    info = {
+        "skills": [{"name": s["name"], "title": s.get("title") or s["name"],
+                    "pinned": bool(s.get("pinned")), "auto": not bool(s.get("pinned"))} for s in chosen],
+        "file_read": file_stats,
+        "prompt_chars": sum(len(m["content"]) for m in out),
+    }
+    LAST_PROMPT_INFO.value = info
+    if file_stats:
+        log("Файлы в контексте: " + "; ".join(
+            "%s: %s %s/%s фрагм." % (f["name"], f["mode"], f["used"], f["total"]) for f in file_stats)
+            + f"; промпт {info['prompt_chars']} симв.")
+    if chosen:
+        log("Навыки: " + ", ".join(s["name"] for s in chosen))
     return out
+
 
 
 def is_oom(e):
@@ -2300,6 +2991,7 @@ def generate_stream(chat, settings):
     prompt_len_box = [0]
 
     messages = build_prompt_messages(chat)
+    prompt_info = getattr(LAST_PROMPT_INFO, "value", None) or {}
     temperature = float(settings.get("temperature", 0.7))
     max_new = int(settings.get("max_new_tokens", 2048))
 
@@ -2401,6 +3093,8 @@ def generate_stream(chat, settings):
         n = len(tok.encode(answer, add_special_tokens=False))
     # последний токен может быть EOS — не считаем его как текст, но для скорости это неважно
     yield {"type": "done", "text": answer, "tokens": n, "seconds": round(elapsed, 2),
+           "skills": prompt_info.get("skills") or [], "file_read": prompt_info.get("file_read") or [],
+           "prompt_chars": prompt_info.get("prompt_chars"),
            "tps": round(n / elapsed, 1), "stopped": stop_event.is_set(), "loop_cut": loop_cut}
 
 
@@ -2549,7 +3243,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/settings":
             with store_lock:
-                self._send(200, {"settings": store["settings"], "defaults": DEFAULT_SETTINGS, "presets": PRESETS})
+                st = dict(store["settings"])
+                st["auto_skills"] = skills_auto_enabled()
+                self._send(200, {"settings": st, "defaults": DEFAULT_SETTINGS, "presets": PRESETS})
+            return
+        if path.startswith("/api/files/"):
+            fid = path[len("/api/files/"):]
+            rec = load_upload(fid)
+            if not rec:
+                self._send(404, {"ok": False, "message": "Файл не найден (возможно, чат был очищен)"})
+                return
+            text = rec.get("text") or ""
+            self._send(200, {"ok": True, "id": fid, "name": rec.get("name"), "kind": rec.get("kind"),
+                             "chars": len(text), "chunks": len(rec.get("chunks") or []),
+                             "outline": rec.get("outline") or [], "text": text[:60000],
+                             "preview_truncated": len(text) > 60000})
+            return
+        if path == "/api/skills":
+            self._send(200, {"ok": True, "auto_skills": skills_auto_enabled(),
+                             "skills": [skill_public(x) for x in load_skills()]})
             return
         self._send(404, {"error": "not found"})
 
@@ -2562,6 +3274,9 @@ class Handler(BaseHTTPRequestHandler):
                 store["chats"].append(c)
                 save_store()
                 self._send(200, c)
+            return
+        if path == "/api/skills":
+            self.handle_skills()
             return
         if path == "/api/settings":
             body = self._json_body()
@@ -2647,7 +3362,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             name = os.path.basename(name.replace("\\", "/")) or "file"
             res = parse_file_bytes(name, data)
-            self._send(200, res)
+            try:
+                rec = save_upload(res)
+                cleanup_orphan_uploads()
+            except Exception as e:
+                log("Не удалось сохранить файл в uploads: " + str(e))
+                self._send(500, {"ok": False, "message": "Не удалось сохранить файл: " + str(e)[:200]})
+                return
+            self._send(200, upload_meta(rec))
             return
         if path == "/api/pdf":
             try:
@@ -2679,10 +3401,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not c:
                     self._send(404, {"error": "Чат не найден"})
                     return
+                old_ids = chat_upload_ids(c)
                 c["messages"] = []
                 c["title"] = "Новый чат"
                 c["updated"] = now_iso()
                 save_store()
+                delete_uploads(old_ids, keep=referenced_upload_ids())
                 self._send(200, c)
             return
         if path == "/api/stop":
@@ -2714,6 +3438,79 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(404, {"error": "not found"})
 
+    def handle_skills(self):
+        body = self._json_body()
+        action = str(body.get("action") or "update")
+        with skills_lock:
+            skills = load_skills()
+            by = {x["name"]: x for x in skills}
+            if action == "auto":
+                with store_lock:
+                    store["settings"]["auto_skills"] = bool(body.get("auto_skills", body.get("value", True)))
+                    save_store()
+            elif action in ("enable", "disable", "pin", "unpin", "update"):
+                name = str(body.get("name") or "").lower()
+                sk = by.get(name)
+                if not sk:
+                    self._send(404, {"ok": False, "message": "Навык не найден"})
+                    return
+                if action == "enable":
+                    sk["enabled"] = True
+                elif action == "disable":
+                    sk["enabled"] = False
+                elif action == "pin":
+                    sk["pinned"] = True
+                elif action == "unpin":
+                    sk["pinned"] = False
+                else:
+                    for k in ("enabled", "pinned"):
+                        if k in body:
+                            sk[k] = bool(body[k])
+                    for k in ("title", "description", "category", "content"):
+                        if isinstance(body.get(k), str):
+                            sk[k] = body[k][:8000]
+                    if "triggers" in body:
+                        sk["triggers"] = _split_triggers(body["triggers"])
+                save_skill(sk)
+            elif action == "create":
+                name = str(body.get("name") or "").strip().lower()
+                if not name:
+                    base = re.sub(r"[^a-z0-9]+", "-", str(body.get("title") or "skill").lower()).strip("-")
+                    name = base or ("skill-" + uuid.uuid4().hex[:6])
+                if not _SKILL_NAME_RE.match(name):
+                    self._send(400, {"ok": False, "message": "Имя навыка: латиница, цифры, дефис"})
+                    return
+                if name in by or os.path.exists(os.path.join(SKILLS_DIR, name + ".md")):
+                    self._send(400, {"ok": False, "message": "Навык с таким именем уже есть"})
+                    return
+                content = str(body.get("content") or "").strip()
+                if not content:
+                    self._send(400, {"ok": False, "message": "Пустая инструкция навыка"})
+                    return
+                save_skill({"name": name, "file": name + ".md", "title": str(body.get("title") or name),
+                            "description": str(body.get("description") or ""),
+                            "category": str(body.get("category") or "Свои навыки"),
+                            "triggers": _split_triggers(body.get("triggers")),
+                            "enabled": bool(body.get("enabled", True)), "pinned": bool(body.get("pinned", False)),
+                            "builtin": False, "content": content})
+            elif action == "delete":
+                name = str(body.get("name") or "").lower()
+                sk = by.get(name)
+                if not sk:
+                    self._send(404, {"ok": False, "message": "Навык не найден"})
+                    return
+                try:
+                    os.remove(os.path.join(SKILLS_DIR, sk["file"]))
+                except Exception as e:
+                    self._send(500, {"ok": False, "message": str(e)})
+                    return
+            else:
+                self._send(400, {"ok": False, "message": "Неизвестное действие"})
+                return
+        self._send(200, {"ok": True, "auto_skills": skills_auto_enabled(),
+                         "skills": [skill_public(x) for x in load_skills()]})
+
+
     def do_DELETE(self):
         path = urlparse(self.path).path
         if path.startswith("/api/chats/"):
@@ -2722,8 +3519,13 @@ class Handler(BaseHTTPRequestHandler):
                 stop_event.set()
             with store_lock:
                 before = len(store["chats"])
+                old_ids = set()
+                for c in store["chats"]:
+                    if c.get("id") == cid:
+                        old_ids |= chat_upload_ids(c)
                 store["chats"] = [c for c in store["chats"] if c.get("id") != cid]
                 save_store()
+                delete_uploads(old_ids, keep=referenced_upload_ids())
                 self._send(200 if len(store["chats"]) < before else 404, {"ok": len(store["chats"]) < before})
             return
         self._send(404, {"error": "not found"})
@@ -2734,7 +3536,8 @@ class Handler(BaseHTTPRequestHandler):
         cid = body.get("chat_id")
         regenerate = bool(body.get("regenerate"))
         edit_index = body.get("edit_index")
-        if not text and not regenerate:
+        new_atts = resolve_attachments(body.get("attachments"))
+        if not text and not regenerate and not new_atts:
             self._send(400, {"error": "Пустое сообщение"})
             return
         touch()
@@ -2765,8 +3568,13 @@ class Handler(BaseHTTPRequestHandler):
                     if ei < 0 or ei >= len(msgs) or msgs[ei].get("role") != "user":
                         self._send(400, {"error": "Это сообщение нельзя изменить"})
                         return
+                    kept_atts = list(msgs[ei].get("attachments") or [])
                     del msgs[ei:]
-                    msgs.append({"role": "user", "content": text, "ts": now_iso()})
+                    um = {"role": "user", "content": text, "ts": now_iso()}
+                    merged = kept_atts + [a for a in new_atts if all(a["id"] != k.get("id") for k in kept_atts)]
+                    if merged:
+                        um["attachments"] = merged
+                    msgs.append(um)
                     if ei == 0 or not chat.get("title") or chat.get("title") == "Новый чат":
                         first_user = next((m for m in msgs if m.get("role") == "user"), None)
                         if first_user is not None and msgs.index(first_user) == 0:
@@ -2778,10 +3586,16 @@ class Handler(BaseHTTPRequestHandler):
                         self._send(400, {"error": "Нечего перегенерировать"})
                         return
                 else:
-                    msgs.append({"role": "user", "content": text, "ts": now_iso()})
+                    um = {"role": "user", "content": text, "ts": now_iso()}
+                    if new_atts:
+                        um["attachments"] = new_atts
+                    msgs.append(um)
                     if not chat.get("title") or chat.get("title") == "Новый чат":
                         first_user = next((m for m in msgs if m.get("role") == "user"), None)
-                        chat["title"] = make_title(first_user.get("content") if first_user else text)
+                        t0 = (first_user.get("content") if first_user else text) or ""
+                        if not t0.strip() and first_user and first_user.get("attachments"):
+                            t0 = "Файл: " + str(first_user["attachments"][0].get("name"))
+                        chat["title"] = make_title(t0 or text)
                 chat["updated"] = now_iso()
                 save_store()
                 settings = dict(store["settings"])
@@ -2791,7 +3605,13 @@ class Handler(BaseHTTPRequestHandler):
             stop_event.clear()
             generating["chat_id"] = cid
             self._sse_start()
-            self._sse({"type": "start", "chat_id": cid, "title": title})
+            try:
+                pre_skills = [{"name": x["name"], "title": x.get("title") or x["name"], "pinned": bool(x.get("pinned")),
+                               "auto": not bool(x.get("pinned"))}
+                              for x in select_skills(text, has_files=bool(chat_files_for_prompt(chat.get("messages", []))))]
+            except Exception:
+                pre_skills = []
+            self._sse({"type": "start", "chat_id": cid, "title": title, "skills": pre_skills})
             final = None
             client_gone = False
             try:
@@ -2823,6 +3643,10 @@ class Handler(BaseHTTPRequestHandler):
                         m["seconds"] = final.get("seconds")
                         if final.get("stopped"):
                             m["stopped"] = True
+                    if final.get("skills"):
+                        m["skills"] = final["skills"]
+                    if final.get("file_read"):
+                        m["file_read"] = final["file_read"]
                     c["messages"].append(m)
                     c["updated"] = now_iso()
                     save_store()
@@ -3137,6 +3961,10 @@ def main():
     global NO_TRAY
     NO_TRAY = "--no-tray" in args
     load_store()
+    try:
+        cleanup_orphan_uploads()
+    except Exception:
+        pass
     info = apply_selected_model()
     log(f"Модель по умолчанию: {info['label']} ({info['path']})")
     threading.Thread(target=load_model, daemon=True).start()
