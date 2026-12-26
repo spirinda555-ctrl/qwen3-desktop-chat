@@ -22,10 +22,14 @@ import traceback
 import subprocess
 import webbrowser
 import urllib.request
+import urllib.error
+import shutil
+import atexit
+import html as _html
 import re
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote_plus, parse_qs, unquote
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HERETIC_MODEL_PATH = os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507-heretic")
@@ -64,32 +68,90 @@ def clean_model_path():
     return os.path.abspath(env or candidates[1])
 
 
+def _no_window_flags():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+def find_llama_server():
+    """Находит бинарник llama-server(.exe) рядом с приложением или в PATH."""
+    env = (os.environ.get("QWEN_LLAMA_SERVER") or "").strip().strip('"')
+    exe = "llama-server.exe" if os.name == "nt" else "llama-server"
+    candidates = []
+    if env:
+        candidates.append(env)
+    candidates.extend([
+        os.path.join(BASE_DIR, "llama-bin", exe),
+        os.path.join(BASE_DIR, "llama-bin", "llama-server"),
+        os.path.join(BASE_DIR, exe),
+    ])
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return os.path.abspath(c)
+    found = shutil.which("llama-server") or shutil.which("llama-server.exe")
+    return os.path.abspath(found) if found else None
+
+
+def _is_gguf_file(path):
+    try:
+        return bool(path) and os.path.isfile(path) and path.lower().endswith(".gguf") and os.path.getsize(path) > 1024 * 1024
+    except OSError:
+        return False
+
+
 def discover_models():
-    """Список локальных моделей: чистая, heretic и другие папки с config.json."""
+    """Список локальных моделей: GGUF (llama.cpp) + HF-папки (transformers)."""
     items = []
     seen = set()
+    llama_bin = find_llama_server()
 
-    def add(mid, label, path):
+    def add(mid, label, path, backend="transformers"):
         key = os.path.normcase(os.path.abspath(path)) if path else mid
         if key in seen:
             return
-        # одна и та же модель может лежать в двух папках (model-src и models/...) — в списке она нужна один раз
-        if mid in ("clean", "heretic") and any(it["id"] == mid for it in items):
+        if mid in ("gguf-qwen3-4b", "clean", "heretic") and any(it["id"] == mid for it in items):
             return
         seen.add(key)
+        if backend == "llamacpp":
+            avail = bool(llama_bin) and _is_gguf_file(path)
+        else:
+            avail = _is_model_dir(path)
         items.append({
             "id": mid,
             "label": label,
             "path": os.path.abspath(path) if path else "",
-            "available": _is_model_dir(path),
+            "backend": backend,
+            "available": avail,
         })
 
-    add("clean", "Qwen3-4B (чистая)", clean_model_path())
-    add("heretic", "Qwen3-4B Heretic", HERETIC_MODEL_PATH)
     roots = [os.path.join(BASE_DIR, "models")]
     extra = (os.environ.get("QWEN_MODELS_DIR") or "").strip().strip('"')
     if extra:
         roots.append(extra)
+
+    # 1. Сначала GGUF-файлы (быстрый движок llama.cpp)
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            if not name.lower().endswith(".gguf"):
+                continue
+            path = os.path.join(root, name)
+            if not _is_gguf_file(path):
+                continue
+            low = name.lower()
+            stem = os.path.splitext(name)[0]
+            if "qwen3-4b" in low and "heretic" not in low:
+                add("gguf-qwen3-4b", "Qwen3-4B (GGUF · быстрый)", path, backend="llamacpp")
+            else:
+                add("gguf-" + stem, f"{stem} (GGUF)", path, backend="llamacpp")
+
+    # 2. Затем HF-модели (transformers)
+    add("clean", "Qwen3-4B (чистая)", clean_model_path(), backend="transformers")
+    add("heretic", "Qwen3-4B Heretic", HERETIC_MODEL_PATH, backend="transformers")
     for root in roots:
         if not os.path.isdir(root):
             continue
@@ -103,11 +165,11 @@ def discover_models():
                 continue
             low = name.lower()
             if "heretic" in low:
-                add("heretic", "Qwen3-4B Heretic", path)
+                add("heretic", "Qwen3-4B Heretic", path, backend="transformers")
             elif low in ("qwen3-4b-instruct-2507", "model-src"):
-                add("clean", "Qwen3-4B (чистая)", path)
+                add("clean", "Qwen3-4B (чистая)", path, backend="transformers")
             else:
-                add(name, name, path)
+                add(name, name, path, backend="transformers")
     return items
 
 
@@ -119,10 +181,18 @@ def model_by_id(mid):
 
 
 def selected_model_id():
-    mid = store["settings"].get("model_id") or "clean"
-    found = model_by_id(mid)
-    if found and found["available"]:
-        return mid
+    mid = (store["settings"].get("model_id") or "auto").strip()
+    if mid and mid != "auto":
+        found = model_by_id(mid)
+        if found and found["available"]:
+            return mid
+    # Приоритет по умолчанию: Qwen3-4B GGUF -> любой GGUF -> чистая HF -> любая доступная
+    gguf = model_by_id("gguf-qwen3-4b")
+    if gguf and gguf["available"]:
+        return "gguf-qwen3-4b"
+    for m in discover_models():
+        if m["available"] and m.get("backend") == "llamacpp":
+            return m["id"]
     clean = model_by_id("clean")
     if clean and clean["available"]:
         return "clean"
@@ -134,16 +204,331 @@ def selected_model_id():
 
 def active_model_info():
     mid = selected_model_id()
-    found = model_by_id(mid) or {"id": mid, "label": mid, "path": "", "available": False}
-    return {"id": found["id"], "label": found["label"], "path": found["path"], "available": found["available"]}
+    found = model_by_id(mid) or {"id": mid, "label": mid, "path": "", "backend": "transformers", "available": False}
+    return {
+        "id": found["id"],
+        "label": found["label"],
+        "path": found["path"],
+        "backend": found.get("backend", "transformers"),
+        "available": found["available"],
+    }
 
 
 MODEL_PATH = clean_model_path()
 CHATS_FILE = os.path.join(BASE_DIR, "chats.json")
+PROJECTS_FILE = os.path.join(BASE_DIR, "projects.json")
 UI_FILE = os.path.join(BASE_DIR, "qwen_ui.html")
 LOG_FILE = os.path.join(BASE_DIR, "qwen_app.log")
 HOST = "127.0.0.1"
 PORT = 7860
+LLAMA_PORT = 7861
+
+
+# ---------------------------------------------------------------- hardware & vram
+_hw_cache = {"data": None, "ts": 0.0}
+_vram_cache = {"data": None, "ts": 0.0}
+_hw_lock = threading.Lock()
+
+
+def _short_gpu_name(name):
+    if not name:
+        return "CPU"
+    s = str(name).strip()
+    for p in ("NVIDIA GeForce ", "NVIDIA ", "AMD Radeon(TM) ", "AMD Radeon ", "Intel(R) ", " Laptop GPU"):
+        s = s.replace(p, "")
+    return s.strip() or name
+
+
+def _get_ram_gb():
+    try:
+        if os.name == "nt":
+            import ctypes
+            class MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+            st = MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(st)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+            return round(st.ullTotalPhys / (1024 ** 3), 1)
+        elif os.path.isfile("/proc/meminfo"):
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        kb = int(line.split()[1])
+                        return round(kb / (1024 ** 2), 1)
+    except Exception:
+        pass
+    return 8.0
+
+
+def _query_nvidia_smi():
+    """Возвращает (name, total_mb, free_mb, used_mb, compute_cap) или None."""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.free,memory.used,compute_cap",
+             "--format=csv,noheader,nounits"],
+            stderr=subprocess.DEVNULL, timeout=3, creationflags=_no_window_flags(),
+        ).decode("utf-8", errors="replace").strip()
+        if not out:
+            return None
+        first = out.splitlines()[0]
+        parts = [p.strip() for p in first.split(",")]
+        if len(parts) < 4:
+            return None
+        name = parts[0]
+        total_mb = int(float(parts[1]))
+        free_mb = int(float(parts[2]))
+        used_mb = int(float(parts[3]))
+        cc = None
+        if len(parts) >= 5:
+            try:
+                cc = float(parts[4])
+            except Exception:
+                cc = None
+        return name, total_mb, free_mb, used_mb, cc
+    except Exception:
+        return None
+
+
+def get_vram_stats(force=False):
+    """Актуальное состояние VRAM (кэш ~2.5 с): vram_used_mb, vram_total_mb, vram_free_mb, vram_pct."""
+    now = time.time()
+    if not force and _vram_cache["data"] is not None and (now - _vram_cache["ts"]) < 2.5:
+        return dict(_vram_cache["data"])
+    res = {"vram_used_mb": None, "vram_total_mb": None, "vram_free_mb": None,
+           "vram_pct": None, "vram_used_gb": None, "vram_total_gb": None}
+    nv = _query_nvidia_smi()
+    if nv is not None:
+        _, total_mb, free_mb, used_mb, _ = nv
+        pct = round(used_mb * 100.0 / total_mb, 1) if total_mb > 0 else 0.0
+        res = {
+            "vram_used_mb": used_mb,
+            "vram_total_mb": total_mb,
+            "vram_free_mb": free_mb,
+            "vram_pct": pct,
+            "vram_used_gb": round(used_mb / 1024.0, 2),
+            "vram_total_gb": round(total_mb / 1024.0, 1),
+        }
+    elif torch is not None:
+        try:
+            if torch.cuda.is_available():
+                free_b, total_b = torch.cuda.mem_get_info(0)
+                used_b = total_b - free_b
+                total_mb = int(total_b / (1024 ** 2))
+                free_mb = int(free_b / (1024 ** 2))
+                used_mb = int(used_b / (1024 ** 2))
+                pct = round(used_mb * 100.0 / total_mb, 1) if total_mb > 0 else 0.0
+                res = {
+                    "vram_used_mb": used_mb,
+                    "vram_total_mb": total_mb,
+                    "vram_free_mb": free_mb,
+                    "vram_pct": pct,
+                    "vram_used_gb": round(used_mb / 1024.0, 2),
+                    "vram_total_gb": round(total_mb / 1024.0, 1),
+                }
+        except Exception:
+            pass
+    _vram_cache["data"] = res
+    _vram_cache["ts"] = now
+    return dict(res)
+
+
+def detect_hardware(force=False):
+    """Определяет GPU (NVIDIA / AMD / Intel / CPU), VRAM, RAM и потоки CPU."""
+    with _hw_lock:
+        if not force and _hw_cache["data"] is not None:
+            return dict(_hw_cache["data"])
+        ram_gb = _get_ram_gb()
+        cpu_threads = os.cpu_count() or 4
+        hw = {
+            "vendor": "cpu",
+            "gpu_name": "CPU",
+            "gpu_short": "CPU",
+            "vram_total_mb": 0,
+            "vram_free_mb": 0,
+            "vram_used_mb": 0,
+            "compute_cap": None,
+            "ram_total_gb": ram_gb,
+            "cpu_threads": cpu_threads,
+            "cuda_available": False,
+            "vulkan_candidate": False,
+        }
+        nv = _query_nvidia_smi()
+        if nv is not None:
+            name, total_mb, free_mb, used_mb, cc = nv
+            hw.update({
+                "vendor": "nvidia",
+                "gpu_name": name,
+                "gpu_short": _short_gpu_name(name),
+                "vram_total_mb": total_mb,
+                "vram_free_mb": free_mb,
+                "vram_used_mb": used_mb,
+                "compute_cap": cc,
+                "cuda_available": True,
+                "vulkan_candidate": False,
+            })
+        elif torch is not None:
+            try:
+                if torch.cuda.is_available():
+                    props = torch.cuda.get_device_properties(0)
+                    total_mb = int(props.total_memory / (1024 ** 2))
+                    cc = float(f"{props.major}.{props.minor}")
+                    hw.update({
+                        "vendor": "nvidia",
+                        "gpu_name": props.name,
+                        "gpu_short": _short_gpu_name(props.name),
+                        "vram_total_mb": total_mb,
+                        "vram_free_mb": total_mb,
+                        "compute_cap": cc,
+                        "cuda_available": True,
+                    })
+            except Exception:
+                pass
+        if hw["vendor"] == "cpu" and os.name == "nt":
+            try:
+                out = subprocess.check_output(
+                    ["powershell", "-NoProfile", "-Command",
+                     "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress"],
+                    stderr=subprocess.DEVNULL, timeout=5, creationflags=_no_window_flags(),
+                ).decode("utf-8", errors="replace").strip()
+                if out:
+                    arr = json.loads(out)
+                    if isinstance(arr, dict):
+                        arr = [arr]
+                    best = None
+                    for g in arr:
+                        nm = str(g.get("Name") or "").strip()
+                        low = nm.lower()
+                        if not nm or "basic display" in low or "virtual" in low or "remote" in low:
+                            continue
+                        ram_mb = int((g.get("AdapterRAM") or 0) / (1024 ** 2))
+                        vendor = "nvidia" if "nvidia" in low else ("amd" if ("amd" in low or "radeon" in low) else ("intel" if "intel" in low else "other"))
+                        score = (3 if vendor == "nvidia" else (2 if vendor == "amd" else (1 if vendor == "intel" else 0)), ram_mb)
+                        if best is None or score > best[0]:
+                            best = (score, vendor, nm, ram_mb)
+                    if best is not None:
+                        _, vendor, nm, ram_mb = best
+                        if vendor in ("amd", "intel", "nvidia"):
+                            hw.update({
+                                "vendor": vendor,
+                                "gpu_name": nm,
+                                "gpu_short": _short_gpu_name(nm),
+                                "vram_total_mb": ram_mb,
+                                "vram_free_mb": ram_mb,
+                                "cuda_available": vendor == "nvidia",
+                                "vulkan_candidate": vendor in ("amd", "intel"),
+                            })
+            except Exception:
+                pass
+        elif hw["vendor"] == "cpu" and os.name != "nt":
+            # Linux sysfs проверка AMD / Intel GPU
+            try:
+                drm = "/sys/class/drm"
+                if os.path.isdir(drm):
+                    for card in sorted(os.listdir(drm)):
+                        vf = os.path.join(drm, card, "device", "vendor")
+                        if not os.path.isfile(vf):
+                            continue
+                        vid = open(vf).read().strip().lower()
+                        if vid == "0x1002":  # AMD
+                            vram_mb = 0
+                            tf = os.path.join(drm, card, "device", "mem_info_vram_total")
+                            if os.path.isfile(tf):
+                                vram_mb = int(int(open(tf).read().strip()) / (1024 ** 2))
+                            hw.update({"vendor": "amd", "gpu_name": "AMD Radeon GPU", "gpu_short": "AMD Radeon",
+                                       "vram_total_mb": vram_mb, "vram_free_mb": vram_mb, "vulkan_candidate": True})
+                            break
+                        elif vid == "0x8086":  # Intel
+                            hw.update({"vendor": "intel", "gpu_name": "Intel GPU", "gpu_short": "Intel GPU",
+                                       "vram_total_mb": 2048, "vram_free_mb": 2048, "vulkan_candidate": True})
+            except Exception:
+                pass
+        _hw_cache["data"] = hw
+        _hw_cache["ts"] = time.time()
+        return dict(hw)
+
+
+def compute_auto_profile(hw, backend="llamacpp", override="auto"):
+    """Подбирает оптимальный профиль запуска под видеокарту/CPU пользователя."""
+    vendor = (hw or {}).get("vendor", "cpu")
+    vram_mb = int((hw or {}).get("vram_total_mb") or 0)
+    vram_gb = vram_mb / 1024.0
+    cpu_threads = max(2, int((hw or {}).get("cpu_threads") or os.cpu_count() or 4))
+    threads = max(2, min(cpu_threads - 1, max(4, cpu_threads // 2)))
+    cc = (hw or {}).get("compute_cap")
+    has_cuda = bool((hw or {}).get("cuda_available")) and vendor == "nvidia"
+    has_gpu = vendor in ("nvidia", "amd", "intel") and vram_gb >= 3.5
+    ov = (override or "auto").strip().lower()
+
+    if backend == "llamacpp":
+        if ov == "cpu" or not has_gpu:
+            return {
+                "backend": "llamacpp", "mode": "cpu", "ngl": 0, "ctx_size": 4096,
+                "threads": threads, "flash_attn": False, "label": "CPU (без GPU)",
+            }
+        if ov == "eco":
+            ngl = 20 if vram_gb >= 4.0 else 12
+            return {
+                "backend": "llamacpp", "mode": "eco", "ngl": ngl, "ctx_size": 4096,
+                "threads": threads, "flash_attn": False, "label": f"Экономный (GPU+CPU, ngl={ngl})",
+            }
+        if ov == "max" or (ov == "auto" and vram_gb >= 11.5):
+            return {
+                "backend": "llamacpp", "mode": "max", "ngl": 99, "ctx_size": 16384,
+                "threads": threads, "flash_attn": True, "label": "Максимум (GPU ≥12 ГБ, ctx 16K)",
+            }
+        if ov == "auto" and vram_gb >= 7.5:
+            return {
+                "backend": "llamacpp", "mode": "high", "ngl": 99, "ctx_size": 12288,
+                "threads": threads, "flash_attn": True, "label": "Высокий (GPU 8–11 ГБ, ctx 12K)",
+            }
+        if ov == "balanced" or (ov == "auto" and vram_gb >= 5.5):
+            return {
+                "backend": "llamacpp", "mode": "balanced", "ngl": 99, "ctx_size": 8192,
+                "threads": threads, "flash_attn": True, "label": "Оптимальный (GPU 6 ГБ, ctx 8K)",
+            }
+        # 3.5–5.5 ГБ VRAM -> гибрид GPU+CPU
+        return {
+            "backend": "llamacpp", "mode": "hybrid", "ngl": 28, "ctx_size": 4096,
+            "threads": threads, "flash_attn": False, "label": "Гибрид (GPU 4–5 ГБ + CPU, ctx 4K)",
+        }
+
+    # transformers backend
+    if ov == "cpu" or not has_cuda:
+        return {
+            "backend": "transformers", "mode": "cpu", "dtype": "float32",
+            "load_in_4bit": False, "load_in_8bit": False, "device_map": None,
+            "max_memory_gpu_gb": None, "label": "CPU (float32)",
+        }
+    use_bf16 = (cc is not None and cc >= 8.0)
+    dtype = "bfloat16" if use_bf16 else "float16"
+    if ov == "eco" or vram_gb < 4.0:
+        gpu_lim = max(2, int(max(2.0, vram_gb - 1.5)))
+        return {
+            "backend": "transformers", "mode": "offload", "dtype": dtype,
+            "load_in_4bit": True, "load_in_8bit": False, "device_map": "auto",
+            "max_memory_gpu_gb": gpu_lim, "label": f"Экономный (GPU {gpu_lim} ГБ + CPU offload)",
+        }
+    if ov == "max" or (ov == "auto" and vram_gb >= 11.5):
+        return {
+            "backend": "transformers", "mode": "full_gpu", "dtype": dtype,
+            "load_in_4bit": False, "load_in_8bit": True, "device_map": {"": 0},
+            "max_memory_gpu_gb": None, "label": f"Максимум (8-bit {dtype})",
+        }
+    return {
+        "backend": "transformers", "mode": "4bit_gpu", "dtype": dtype,
+        "load_in_4bit": True, "load_in_8bit": False, "device_map": {"": 0},
+        "max_memory_gpu_gb": None, "label": f"Оптимальный (4-bit NF4 {dtype})",
+    }
 APP_ID = "qwen3-4b-chat"
 MAX_HISTORY_PAIRS = 12
 
@@ -158,7 +543,8 @@ DEFAULT_SETTINGS = {
     "repetition_penalty": 1.1,
     "max_new_tokens": 2048,
     "idle_unload_min": 0,
-    "model_id": "clean",
+    "model_id": "auto",
+    "hw_profile": "auto",
 }
 
 PRESETS = [
@@ -267,9 +653,11 @@ def sanitize_settings(s):
     except Exception:
         idle = 0
     out["idle_unload_min"] = idle if idle in (0, 5, 10, 15, 30) else 0
-    mid = s.get("model_id", "clean")
-    out["model_id"] = mid if isinstance(mid, str) and mid.strip() else "clean"
+    mid = s.get("model_id", "auto")
+    out["model_id"] = mid if isinstance(mid, str) and mid.strip() else "auto"
     out["model_id"] = out["model_id"].strip()[:120]
+    hp = str(s.get("hw_profile", "auto") or "auto").strip().lower()
+    out["hw_profile"] = hp if hp in ("auto", "max", "balanced", "eco", "cpu") else "auto"
     if "auto_skills" in s:
         out["auto_skills"] = bool(s.get("auto_skills"))
     elif "skills_auto" in s:
@@ -294,6 +682,7 @@ def chat_summary(c):
     text = " ".join(str(m.get("content", "")) for m in c.get("messages", []))
     return {"id": c["id"], "title": c.get("title") or "Новый чат",
             "updated": c.get("updated", ""), "count": len(c.get("messages", [])),
+            "project_id": c.get("project_id") or None,
             "search": text[:20000].lower()}
 
 
@@ -306,9 +695,11 @@ def make_title(text):
 
 # ---------------------------------------------------------------- model
 state = {
-    "status": "loading",      # loading | ready | error
-    "message": "Загружаю модель на RTX 4050...",
+    "status": "loading",      # loading | ready | sleeping | error
+    "message": "Определяю железо и загружаю модель...",
     "gpu": "",
+    "backend": "transformers",
+    "profile": None,
     "load_seconds": None,
     "vram_used_gb": None,
     "vram_total_gb": None,
@@ -329,6 +720,15 @@ def touch():
 tok = None
 model = None
 torch = None
+llama_proc = None
+active_backend = "transformers"
+active_profile = None
+
+
+def is_model_loaded():
+    if active_backend == "llamacpp":
+        return llama_proc is not None and llama_proc.poll() is None
+    return model is not None
 
 
 def set_state(**kw):
@@ -336,83 +736,254 @@ def set_state(**kw):
         state.update(kw)
 
 
-def load_model():
-    global tok, model, torch
-    t0 = time.perf_counter()
+def _stop_llama_server():
+    global llama_proc
+    p = llama_proc
+    llama_proc = None
+    if p is None:
+        return
     try:
-        import torch as _torch
-        torch = _torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-
-        has_cuda = torch.cuda.is_available()
-        use_bf16 = has_cuda and torch.cuda.is_bf16_supported()
-        compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
-        gpu_label = "CPU"
-        if has_cuda:
-            name = torch.cuda.get_device_name(0)
-            total = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-            short = name.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", "")
-            gpu_label = f"{short} ({total:.1f} ГБ)"
-            set_state(gpu=gpu_label, vram_total_gb=round(total, 1),
-                      message=f"Загружаю модель на {short}...")
-        else:
-            set_state(gpu="CPU", message="Видеокарта не найдена, загружаю на CPU...")
-
-        set_state(status="loading")
-        log(f"Загрузка модели: {MODEL_PATH} ({'bf16' if use_bf16 else 'fp16'})")
-        if has_cuda:
-            # TF32 ускоряет оставшиеся fp32-операции (нормировки и т.п.) без заметной потери точности
-            torch.backends.cuda.matmul.allow_tf32 = True
-            torch.backends.cudnn.allow_tf32 = True
+        if p.poll() is None:
+            p.terminate()
             try:
-                torch.set_float32_matmul_precision("high")
-            except Exception:
-                pass
-        tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
-        # Вся модель на GPU 0: device_map="auto" может выгрузить часть слоёв на CPU и замедлить генерацию
-        kwargs = {"device_map": {"": 0} if has_cuda else None, "local_files_only": True}
-        if has_cuda:
-            kwargs["attn_implementation"] = "sdpa"
-        if has_cuda:
+                p.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=2)
+    except Exception:
+        pass
+
+
+atexit.register(_stop_llama_server)
+
+
+def _start_llama_once(llama_bin, model_path, prof, timeout=90):
+    """Запускает llama-server с заданным профилем и ждёт /health."""
+    global llama_proc
+    _stop_llama_server()
+    port = PORT + 1
+    cmd = [
+        llama_bin,
+        "-m", model_path,
+        "--host", HOST,
+        "--port", str(port),
+        "-ngl", str(prof["ngl"]),
+        "-c", str(prof["ctx_size"]),
+        "-t", str(prof["threads"]),
+    ]
+    if prof.get("flash_attn"):
+        cmd.extend(["-fa", "on"])
+    log("Запуск llama-server: " + " ".join(cmd))
+    err_lines = []
+    p = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        creationflags=_no_window_flags(),
+    )
+    llama_proc = p
+
+    def _drain():
+        try:
+            for raw in iter(p.stderr.readline, b""):
+                line = raw.decode("utf-8", errors="replace").rstrip()
+                if line:
+                    err_lines.append(line)
+                    if len(err_lines) > 80:
+                        del err_lines[:20]
+        except Exception:
+            pass
+
+    threading.Thread(target=_drain, daemon=True).start()
+    url = f"http://{HOST}:{port}/health"
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < timeout:
+        if p.poll() is not None:
+            tail = " | ".join(err_lines[-6:])
+            return False, f"llama-server завершился (код {p.returncode}): {tail}"
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as r:
+                if r.status == 200:
+                    data = json.loads(r.read().decode("utf-8", errors="replace"))
+                    if data.get("status") == "ok":
+                        return True, ""
+        except Exception:
+            pass
+        time.sleep(0.2)
+    _stop_llama_server()
+    return False, "Таймаут запуска llama-server"
+
+
+def _load_model_llamacpp(info, hw, t0):
+    global active_backend, active_profile
+    llama_bin = find_llama_server()
+    if not llama_bin:
+        raise RuntimeError("llama-server не найден в папке llama-bin/")
+    ov = store["settings"].get("hw_profile", "auto")
+    prof = compute_auto_profile(hw, backend="llamacpp", override=ov)
+    gpu_short = hw.get("gpu_short") or "CPU"
+    vram_gb = round((hw.get("vram_total_mb") or 0) / 1024.0, 1)
+    gpu_label = f"{gpu_short} ({vram_gb:.1f} ГБ)" if hw.get("vendor") != "cpu" and vram_gb > 0 else gpu_short
+    set_state(status="loading", backend="llamacpp", gpu=gpu_label,
+              vram_total_gb=vram_gb if vram_gb > 0 else None,
+              message=f"Загружаю GGUF на {gpu_short}...")
+
+    # Цепочка попыток с авто-фолбэком при OOM/VRAM ошибке
+    attempts = [prof]
+    if prof["ngl"] > 0:
+        half_ngl = max(12, prof["ngl"] // 2) if prof["ngl"] < 99 else 24
+        attempts.append({**prof, "ngl": half_ngl, "ctx_size": 4096, "flash_attn": False,
+                         "mode": "fallback_hybrid", "label": f"Авто-фолбэк (GPU+CPU, ngl={half_ngl})"})
+        attempts.append({**prof, "ngl": 0, "ctx_size": 4096, "flash_attn": False,
+                         "mode": "fallback_cpu", "label": "Авто-фолбэк (CPU)"})
+
+    last_err = ""
+    chosen = prof
+    for i, cand in enumerate(attempts):
+        if i > 0:
+            log(f"Повтор запуска llama-server с облегчённым профилем: {cand['label']}")
+            set_state(message=f"Не хватило VRAM, пробую {cand['label']}...")
+        ok, err = _start_llama_once(llama_bin, info["path"], cand)
+        if ok:
+            chosen = cand
+            break
+        last_err = err
+        low = err.lower()
+        # Если ошибка связана с -fa (старая сборка), попробуем без flash_attn
+        if "-fa" in low or "flash" in low or "invalid argument" in low:
+            cand2 = {**cand, "flash_attn": False}
+            ok2, err2 = _start_llama_once(llama_bin, info["path"], cand2)
+            if ok2:
+                chosen = cand2
+                break
+            last_err = err2
+    else:
+        raise RuntimeError(last_err or "Не удалось запустить llama-server")
+
+    active_backend = "llamacpp"
+    active_profile = chosen
+    dt = time.perf_counter() - t0
+    vs = get_vram_stats(force=True)
+    touch()
+    set_state(
+        status="ready", backend="llamacpp", profile=chosen,
+        message=f"Загружена (GGUF) · {gpu_label}",
+        load_seconds=round(dt, 1),
+        vram_used_gb=vs.get("vram_used_gb"),
+        vram_total_gb=vs.get("vram_total_gb") or (vram_gb if vram_gb > 0 else None),
+    )
+    log(f"GGUF модель готова за {dt:.1f} с ({chosen['label']}), VRAM: {vs.get('vram_used_gb')} ГБ")
+
+
+def _load_model_transformers(info, hw, t0):
+    global tok, model, torch, active_backend, active_profile
+    import torch as _torch
+    torch = _torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+
+    has_cuda = torch.cuda.is_available()
+    hw_eff = dict(hw)
+    if has_cuda:
+        props = torch.cuda.get_device_properties(0)
+        hw_eff["vendor"] = "nvidia"
+        hw_eff["cuda_available"] = True
+        hw_eff["gpu_name"] = props.name
+        hw_eff["gpu_short"] = _short_gpu_name(props.name)
+        hw_eff["vram_total_mb"] = int(props.total_memory / (1024 ** 2))
+        hw_eff["compute_cap"] = float(f"{props.major}.{props.minor}")
+    else:
+        hw_eff["cuda_available"] = False
+
+    ov = store["settings"].get("hw_profile", "auto")
+    prof = compute_auto_profile(hw_eff, backend="transformers", override=ov)
+    gpu_short = hw_eff.get("gpu_short") or "CPU"
+    total_gb = round((hw_eff.get("vram_total_mb") or 0) / 1024.0, 1)
+    gpu_label = f"{gpu_short} ({total_gb:.1f} ГБ)" if has_cuda and total_gb > 0 else "CPU"
+    set_state(status="loading", backend="transformers", gpu=gpu_label,
+              vram_total_gb=total_gb if has_cuda else None,
+              message=f"Загружаю модель на {gpu_short}..." if has_cuda else "Видеокарта CUDA не найдена, загружаю на CPU...")
+
+    dtype_map = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
+    compute_dtype = dtype_map.get(prof["dtype"], torch.float16)
+    log(f"Загрузка модели (transformers): {MODEL_PATH} | профиль={prof['label']}")
+    if has_cuda and prof["mode"] != "cpu":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        try:
+            torch.set_float32_matmul_precision("high")
+        except Exception:
+            pass
+
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
+    kwargs = {"local_files_only": True}
+    if prof["mode"] == "cpu":
+        kwargs["device_map"] = None
+        kwargs["dtype"] = torch.float32
+    else:
+        kwargs["device_map"] = prof["device_map"]
+        kwargs["attn_implementation"] = "sdpa"
+        if prof.get("max_memory_gpu_gb"):
+            kwargs["max_memory"] = {0: f"{prof['max_memory_gpu_gb']}GiB", "cpu": "24GiB"}
+        if prof.get("load_in_4bit"):
             kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_use_double_quant=True,
                 bnb_4bit_compute_dtype=compute_dtype,
             )
+        elif prof.get("load_in_8bit"):
+            kwargs["quantization_config"] = BitsAndBytesConfig(load_in_8bit=True)
         else:
-            kwargs["dtype"] = torch.float32
-        try:
-            m = AutoModelForCausalLM.from_pretrained(MODEL_PATH, **kwargs)
-        except (ImportError, ValueError) as e:
-            if "attn_implementation" not in kwargs:
-                raise
-            log(f"sdpa недоступен ({e}), загружаю со стандартным вниманием")
-            kwargs.pop("attn_implementation", None)
-            m = AutoModelForCausalLM.from_pretrained(MODEL_PATH, **kwargs)
-        m.eval()
-        try:
-            m.generation_config.use_cache = True
-        except Exception:
-            pass
-        tok, model = tokenizer, m
-        dt = time.perf_counter() - t0
-        used = None
-        if has_cuda:
-            used = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
-        touch()
-        set_state(status="ready", message=f"Загружена · {gpu_label}",
-                  load_seconds=round(dt, 1), vram_used_gb=used)
-        log(f"Модель готова за {dt:.1f} с, VRAM занято моделью: {used} ГБ")
+            kwargs["dtype"] = compute_dtype
+
+    try:
+        m = AutoModelForCausalLM.from_pretrained(MODEL_PATH, **kwargs)
+    except (ImportError, ValueError) as e:
+        if "attn_implementation" not in kwargs:
+            raise
+        log(f"sdpa недоступен ({e}), загружаю со стандартным вниманием")
+        kwargs.pop("attn_implementation", None)
+        m = AutoModelForCausalLM.from_pretrained(MODEL_PATH, **kwargs)
+    m.eval()
+    try:
+        m.generation_config.use_cache = True
+    except Exception:
+        pass
+    tok, model = tokenizer, m
+    active_backend = "transformers"
+    active_profile = prof
+    dt = time.perf_counter() - t0
+    vs = get_vram_stats(force=True)
+    used = vs.get("vram_used_gb")
+    if used is None and has_cuda:
+        used = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
+    touch()
+    set_state(status="ready", backend="transformers", profile=prof,
+              message=f"Загружена · {gpu_label}",
+              load_seconds=round(dt, 1), vram_used_gb=used)
+    log(f"Модель готова за {dt:.1f} с, VRAM: {used} ГБ")
+
+
+def load_model():
+    global MODEL_PATH
+    t0 = time.perf_counter()
+    try:
+        info = active_model_info()
+        if info["path"]:
+            MODEL_PATH = info["path"]
+        set_state(active_model=info["id"], active_model_label=info["label"])
+        hw = detect_hardware()
+        if info.get("backend") == "llamacpp":
+            _load_model_llamacpp(info, hw, t0)
+        else:
+            _load_model_transformers(info, hw, t0)
     except Exception as e:
         log("Ошибка загрузки модели:\n" + traceback.format_exc())
         set_state(status="error", message=f"Ошибка загрузки: {e}")
 
 
 def unload_model():
-    """Выгружает модель и токенайзер из памяти (режим сна)."""
-    global tok, model
-    import gc
+    """Выгружает модель (llama-server или transformers) из памяти (режим сна)."""
     with model_lock:
         if gen_lock.locked() or generating.get("chat_id") or _pending_gen["n"] > 0:
             return False, "Модель сейчас отвечает"
@@ -420,35 +991,30 @@ def unload_model():
             st = state["status"]
         if st == "loading":
             return False, "Модель ещё загружается"
-        if st == "sleeping" or model is None:
+        if st == "sleeping" or not is_model_loaded():
             return True, "Модель уже спит"
-        model = None
-        tok = None
-        gc.collect()
-        if torch is not None and torch.cuda.is_available():
-            torch.cuda.synchronize()
-            torch.cuda.empty_cache()
-            gc.collect()
-            torch.cuda.empty_cache()
-        gpu = state.get("gpu") or "RTX 4050"
-        set_state(status="sleeping", message=f"Спит · VRAM освобождена", vram_used_gb=0.0)
+        _release_model_memory()
+        _vram_cache["ts"] = 0.0
+        set_state(status="sleeping", message="Спит · VRAM освобождена", vram_used_gb=0.0)
         log("Модель выгружена (сон)")
         return True, "Модель выгружена"
 
 
 def apply_selected_model():
     """Ставит путь модели по сохранённому выбору."""
-    global MODEL_PATH
+    global MODEL_PATH, active_backend
     info = active_model_info()
     if info["path"]:
         MODEL_PATH = info["path"]
-    set_state(active_model=info["id"], active_model_label=info["label"])
+    active_backend = info.get("backend", "transformers")
+    set_state(active_model=info["id"], active_model_label=info["label"], backend=active_backend)
     return info
 
 
 def _release_model_memory():
     global tok, model
     import gc
+    _stop_llama_server()
     model = None
     tok = None
     gc.collect()
@@ -462,10 +1028,34 @@ def _release_model_memory():
         torch.cuda.empty_cache()
 
 
+def reload_with_profile(new_profile):
+    """Меняет hw_profile (например на 'eco') и перезагружает модель при необходимости."""
+    with model_lock:
+        if gen_lock.locked() or _pending_gen["n"] > 0:
+            return False, "Модель сейчас отвечает", 409
+        with state_lock:
+            st = state["status"]
+        if st == "loading":
+            return False, "Модель ещё загружается", 409
+        with store_lock:
+            store["settings"]["hw_profile"] = new_profile
+            store["settings"] = sanitize_settings(store["settings"])
+            save_store()
+        was_loaded = st == "ready" and is_model_loaded()
+        if was_loaded or is_model_loaded():
+            set_state(status="loading", message="Перезагружаю модель в новом профиле...")
+            _release_model_memory()
+            load_model()
+            with state_lock:
+                ok = state["status"] == "ready"
+            return ok, (state.get("message") or "Готово"), 200 if ok else 500
+        return True, "Профиль сохранён", 200
+
+
 def switch_model(mid):
     """Переключает модель. Если она загружена — выгружает её из VRAM и загружает выбранную.
     Если модель спит — только запоминает выбор."""
-    global MODEL_PATH
+    global MODEL_PATH, active_backend
     target = model_by_id(mid)
     if not target or not target["available"]:
         return False, "Модель не найдена: " + str(mid), 404
@@ -479,16 +1069,17 @@ def switch_model(mid):
         current = selected_model_id()
         if current == mid and os.path.normcase(os.path.abspath(MODEL_PATH)) == os.path.normcase(target["path"]):
             return True, "Уже выбрана: " + target["label"], 200
-        was_loaded = st == "ready" and model is not None
-        if was_loaded or model is not None:
+        was_loaded = st == "ready" and is_model_loaded()
+        if was_loaded or is_model_loaded():
             set_state(status="loading", message="Переключаю модель...")
             _release_model_memory()
         with store_lock:
             store["settings"]["model_id"] = mid
             save_store()
         MODEL_PATH = target["path"]
-        set_state(active_model=mid, active_model_label=target["label"])
-        log(f"Выбрана модель: {target['label']} ({MODEL_PATH})")
+        active_backend = target.get("backend", "transformers")
+        set_state(active_model=mid, active_model_label=target["label"], backend=active_backend)
+        log(f"Выбрана модель: {target['label']} ({MODEL_PATH}, {active_backend})")
         if was_loaded:
             set_state(status="loading", message="Переключаю модель...")
             load_model()
@@ -504,26 +1095,26 @@ def ensure_loaded(timeout=240):
     """Если модель спит — загружает её и ждёт готовности."""
     with state_lock:
         st = state["status"]
-    if st == "ready" and model is not None:
+    if st == "ready" and is_model_loaded():
         return True
     if st in ("sleeping", "error"):
         with model_lock:
             with state_lock:
                 st = state["status"]
             if st in ("sleeping", "error"):
-                set_state(status="loading", message="Загружаю модель на RTX 4050...")
+                gpu_short = detect_hardware().get("gpu_short") or "GPU"
+                set_state(status="loading", message=f"Загружаю модель на {gpu_short}...")
                 threading.Thread(target=load_model, daemon=True).start()
     t0 = time.time()
     while time.time() - t0 < timeout:
         with state_lock:
             st = state["status"]
-        if st == "ready" and model is not None:
+        if st == "ready" and is_model_loaded():
             return True
         if st == "error":
             return False
         time.sleep(0.2)
     return False
-
 
 def idle_watcher():
     while True:
@@ -2360,8 +2951,208 @@ def resolve_attachments(raw):
     return out
 
 
-def referenced_upload_ids(exclude_chat=None):
+# ---------------------------------------------------------------- projects
+projects_lock = threading.RLock()
+projects_store = {"projects": []}
+
+
+def load_projects():
+    global projects_store
+    with projects_lock:
+        if os.path.exists(PROJECTS_FILE):
+            try:
+                with open(PROJECTS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                plist = data.get("projects", []) if isinstance(data, dict) else []
+                projects_store = {"projects": [p for p in plist if isinstance(p, dict) and p.get("id")]}
+            except Exception as e:
+                log(f"Не удалось прочитать projects.json: {e}")
+                projects_store = {"projects": []}
+        else:
+            projects_store = {"projects": []}
+
+
+def save_projects():
+    with projects_lock:
+        tmp = PROJECTS_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(projects_store, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, PROJECTS_FILE)
+        except Exception as e:
+            log(f"Не удалось сохранить projects.json: {e}")
+
+
+def find_project(pid):
+    if not pid:
+        return None
+    with projects_lock:
+        for p in projects_store["projects"]:
+            if p.get("id") == pid:
+                return p
+    return None
+
+
+def project_upload_ids():
     ids = set()
+    with projects_lock:
+        for p in projects_store["projects"]:
+            for a in p.get("files") or []:
+                if isinstance(a, dict) and a.get("id"):
+                    ids.add(a["id"])
+    return ids
+
+
+# ---------------------------------------------------------------- web search
+def _strip_tags(s):
+    return _html.unescape(re.sub(r"<[^>]+>", " ", s or "")).strip()
+
+
+def _clean_ddg_url(href):
+    if not href:
+        return ""
+    href = _html.unescape(href).strip()
+    if href.startswith("//"):
+        href = "https:" + href
+    try:
+        u = urlparse(href)
+        if "duckduckgo.com" in (u.netloc or "") and u.path.startswith("/l/"):
+            qs = parse_qs(u.query)
+            if qs.get("uddg"):
+                return unquote(qs["uddg"][0])
+    except Exception:
+        pass
+    return href
+
+
+def _parse_ddg_html(raw, max_results=5):
+    out = []
+    seen = set()
+    blocks = re.split(r'<div[^>]+class="[^"]*result\b[^"]*results_links', raw)
+    for blk in blocks[1:]:
+        m = re.search(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', blk, re.S)
+        if not m:
+            continue
+        url = _clean_ddg_url(m.group(1))
+        title = " ".join(_strip_tags(m.group(2)).split())
+        if not url.startswith("http") or not title or url in seen:
+            continue
+        sm = re.search(r'class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div|span)>', blk, re.S)
+        snippet = " ".join(_strip_tags(sm.group(1)).split()) if sm else ""
+        seen.add(url)
+        out.append({"title": title[:160], "url": url, "snippet": snippet[:320]})
+        if len(out) >= max_results:
+            break
+    return out
+
+
+def _parse_ddg_lite(raw, max_results=5):
+    out = []
+    seen = set()
+    links = re.findall(r'<a[^>]+class="result-link"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', raw, re.S)
+    snips = re.findall(r'<td[^>]+class="result-snippet"[^>]*>(.*?)</td>', raw, re.S)
+    for i, (href, t_raw) in enumerate(links):
+        url = _clean_ddg_url(href)
+        title = " ".join(_strip_tags(t_raw).split())
+        if not url.startswith("http") or not title or url in seen:
+            continue
+        snippet = " ".join(_strip_tags(snips[i]).split()) if i < len(snips) else ""
+        seen.add(url)
+        out.append({"title": title[:160], "url": url, "snippet": snippet[:320]})
+        if len(out) >= max_results:
+            break
+    return out
+
+
+def _clean_search_query(query):
+    q = " ".join((query or "").split())
+    # Берём первое предложение/вопрос, если пользователь дописал инструкции вроде "Ответь кратко..."
+    m = re.split(r"(?<=[?!.])\s+", q, maxsplit=1)
+    if m and len(m[0]) >= 8:
+        q = m[0]
+    q = re.sub(r"\s*(ответь|напиши|расскажи|приведи|объясни)\s+(кратко|подробно|в\s+\d+.*|со\s+ссылками).*$", "", q, flags=re.I)
+    return q.strip(" ?.!,:;")[:140]
+
+
+def web_search(query, max_results=5, timeout=8):
+    """Бесплатный веб-поиск без API-ключей (DuckDuckGo HTML -> DDG Lite -> Bing RSS -> Wikipedia fallback)."""
+    q = _clean_search_query(query)
+    if not q:
+        return []
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    try:
+        req = urllib.request.Request(
+            "https://html.duckduckgo.com/html/?q=" + quote_plus(q),
+            headers={"User-Agent": ua, "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(400000).decode("utf-8", errors="replace")
+        res = _parse_ddg_html(raw, max_results=max_results)
+        if res:
+            return res
+    except Exception as e:
+        log(f"web_search DDG HTML ошибка: {e}")
+
+    try:
+        req = urllib.request.Request(
+            "https://lite.duckduckgo.com/lite/?q=" + quote_plus(q),
+            headers={"User-Agent": ua, "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(300000).decode("utf-8", errors="replace")
+        res = _parse_ddg_lite(raw, max_results=max_results)
+        if res:
+            return res
+    except Exception as e:
+        log(f"web_search DDG Lite ошибка: {e}")
+
+    # 2b. Резервный вариант: Bing RSS (стабильно работает без API-ключей)
+    try:
+        req = urllib.request.Request(
+            "https://www.bing.com/search?format=rss&q=" + quote_plus(q),
+            headers={"User-Agent": ua, "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read(300000).decode("utf-8", errors="replace")
+        out = []
+        seen = set()
+        for blk in re.findall(r"<item>(.*?)</item>", raw, re.S):
+            tm = re.search(r"<title>(.*?)</title>", blk, re.S)
+            lm = re.search(r"<link>(.*?)</link>", blk, re.S)
+            dm = re.search(r"<description>(.*?)</description>", blk, re.S)
+            if not tm or not lm:
+                continue
+            title = " ".join(_strip_tags(tm.group(1)).split())
+            url = _html.unescape(lm.group(1)).strip()
+            snip = " ".join(_strip_tags(dm.group(1)).split()) if dm else ""
+            if url.startswith("http") and title and url not in seen:
+                seen.add(url)
+                out.append({"title": title[:160], "url": url, "snippet": snip[:320]})
+                if len(out) >= max_results:
+                    break
+        if out:
+            return out
+    except Exception as e:
+        log(f"web_search Bing RSS ошибка: {e}")
+
+    try:
+        url = "https://ru.wikipedia.org/w/api.php?action=opensearch&format=json&limit=" + str(max_results) + "&search=" + quote_plus(q)
+        req = urllib.request.Request(url, headers={"User-Agent": "Qwen3DesktopChat/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read(200000).decode("utf-8", errors="replace"))
+        if isinstance(data, list) and len(data) >= 4:
+            out = []
+            for t, d, u in zip(data[1], data[2], data[3]):
+                out.append({"title": str(t)[:160], "url": str(u), "snippet": str(d)[:320]})
+            if out:
+                return out
+    except Exception as e:
+        log(f"web_search Wikipedia fallback ошибка: {e}")
+    return []
+
+
+def referenced_upload_ids(exclude_chat=None):
+    ids = project_upload_ids()
     for c in store["chats"]:
         if exclude_chat is not None and c.get("id") == exclude_chat:
             continue
@@ -2795,21 +3586,30 @@ def skill_public(s):
 LAST_PROMPT_INFO = threading.local()
 
 
-def build_prompt_messages(chat):
-    """Собирает промпт: системный промпт + навыки + скрытый контекст файлов + история.
-
-    Текст файлов никогда не хранится в сообщениях чата: он лежит в uploads/ и
-    подмешивается только сюда, причём для больших файлов — лишь нужные фрагменты.
-    """
+def build_prompt_messages(chat, web_results=None):
+    """Собирает промпт: системный промпт + правила проекта + навыки + контекст файлов и веб-поиска + история."""
     all_msgs = [m for m in chat.get("messages", []) if m.get("role") in ("user", "assistant")]
     msgs = all_msgs
     limit = MAX_HISTORY_PAIRS * 2
     if len(msgs) > limit:
         msgs = msgs[-limit:]
-    # контекст должен начинаться с сообщения пользователя
     while msgs and msgs[0].get("role") != "user":
         msgs = msgs[1:]
     sys_prompt = (store["settings"].get("system_prompt") or "").strip()
+
+    proj = find_project(chat.get("project_id")) if chat else None
+    proj_block = ""
+    proj_files = []
+    if proj:
+        instr = (proj.get("instructions") or "").strip()
+        if instr:
+            proj_block = f"[Правила проекта «{proj.get('name', 'Проект')}»]\n{instr}"
+        for pf in proj.get("files") or []:
+            fid = pf.get("id") if isinstance(pf, dict) else None
+            if fid:
+                rec = load_upload(fid)
+                if rec:
+                    proj_files.append(rec)
 
     last_user_idx = None
     for i in range(len(msgs) - 1, -1, -1):
@@ -2818,8 +3618,17 @@ def build_prompt_messages(chat):
             break
     query = (msgs[last_user_idx].get("content") or "") if last_user_idx is not None else ""
 
-    # файлы всего чата (в том числе прикреплённые раньше), чтобы работали повторные вопросы
-    files = chat_files_for_prompt(all_msgs)
+    chat_files = chat_files_for_prompt(all_msgs)
+    seen_fids = set()
+    files = []
+    for rec in proj_files + chat_files:
+        fid = rec.get("id")
+        if fid and fid in seen_fids:
+            continue
+        if fid:
+            seen_fids.add(fid)
+        files.append(rec)
+
     file_block, file_stats = "", []
     if files:
         rq = query
@@ -2833,7 +3642,7 @@ def build_prompt_messages(chat):
     skill_block = skills_prompt_block(chosen)
 
     out = []
-    system_parts = [p for p in (sys_prompt, skill_block) if p]
+    system_parts = [p for p in (sys_prompt, proj_block, skill_block) if p]
     if system_parts:
         out.append({"role": "system", "content": "\n\n".join(system_parts)})
     for i, m in enumerate(msgs):
@@ -2847,20 +3656,28 @@ def build_prompt_messages(chat):
                 content = "Прочитай прикреплённый файл и кратко расскажи, о чём он."
         out.append({"role": m["role"], "content": content})
 
-    if file_block and last_user_idx is not None:
-        # индекс в out: смещение из-за системного сообщения
+    if last_user_idx is not None:
         off = 1 if out and out[0]["role"] == "system" else 0
         j = last_user_idx + off
-        hidden = ("[Скрытый контекст из прикреплённых файлов. Пользователь его не видит, не пересказывай его целиком без просьбы.]\n"
-                  + file_block + "\n[Конец контекста файлов]\n\n")
-        out[j] = {"role": "user", "content": hidden + out[j]["content"]}
-    elif files and last_user_idx is None:
-        pass
+        prefixes = []
+        if file_block:
+            prefixes.append("[Скрытый контекст из прикреплённых файлов и базы знаний проекта. Пользователь его не видит, не пересказывай его целиком без просьбы.]\n"
+                            + file_block + "\n[Конец контекста файлов]")
+        if web_results:
+            lines = ["[Результаты поиска в интернете. Отвечай по этим фактам и вставляй кликабельные Markdown-ссылки [Название](URL) на источники:]"]
+            for idx, r in enumerate(web_results, 1):
+                lines.append(f"{idx}. {r['title']} — {r['url']}\n   {r.get('snippet', '')}")
+            lines.append("[Конец результатов поиска]")
+            prefixes.append("\n".join(lines))
+        if prefixes:
+            out[j] = {"role": "user", "content": "\n\n".join(prefixes) + "\n\n" + out[j]["content"]}
 
     info = {
         "skills": [{"name": s["name"], "title": s.get("title") or s["name"],
                     "pinned": bool(s.get("pinned")), "auto": not bool(s.get("pinned"))} for s in chosen],
         "file_read": file_stats,
+        "web_sources": web_results or [],
+        "project": {"id": proj["id"], "name": proj.get("name", "")} if proj else None,
         "prompt_chars": sum(len(m["content"]) for m in out),
     }
     LAST_PROMPT_INFO.value = info
@@ -2971,8 +3788,87 @@ def trim_degenerate_tail(text):
     cut = text[:best].rstrip()
     return cut if len(cut) >= 10 else text
 
-def generate_stream(chat, settings):
+def generate_stream_llamacpp(chat, settings, web_results=None):
+    """Потоковая генерация через локальный llama-server (/v1/chat/completions)."""
+    messages = build_prompt_messages(chat, web_results=web_results)
+    prompt_info = getattr(LAST_PROMPT_INFO, "value", None) or {}
+    payload = {
+        "messages": messages,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "temperature": float(settings["temperature"]),
+        "top_p": float(settings["top_p"]),
+        "top_k": int(settings["top_k"]),
+        "repeat_penalty": float(settings["repetition_penalty"]),
+        "max_tokens": int(settings["max_new_tokens"]),
+    }
+    url = f"http://{HOST}:{PORT + 1}/v1/chat/completions"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    t0 = time.perf_counter()
+    parts = []
+    n_tokens = None
+    chunks = 0
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            for raw in resp:
+                if stop_event.is_set():
+                    break
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                try:
+                    ev = json.loads(data_str)
+                except Exception:
+                    continue
+                usage = ev.get("usage")
+                if isinstance(usage, dict) and usage.get("completion_tokens"):
+                    n_tokens = int(usage["completion_tokens"])
+                timings = ev.get("timings")
+                if isinstance(timings, dict) and timings.get("predicted_n"):
+                    n_tokens = int(timings["predicted_n"])
+                choices = ev.get("choices") or []
+                if choices:
+                    delta = (choices[0].get("delta") or {}).get("content")
+                    if delta:
+                        parts.append(delta)
+                        chunks += 1
+                        yield {"type": "token", "text": delta}
+    except Exception as e:
+        if not stop_event.is_set():
+            yield {"type": "error", "message": f"Ошибка llama.cpp: {e}", "text": "".join(parts)}
+            return
+    elapsed = max(time.perf_counter() - t0, 0.01)
+    answer = "".join(parts)
+    loop_cut = False
+    trimmed = trim_degenerate_tail(answer)
+    if trimmed != answer:
+        answer = trim_to_sentence_end(trimmed)
+        loop_cut = True
+    n = n_tokens if n_tokens is not None else max(chunks, len(answer) // 4)
+    yield {
+        "type": "done", "text": answer, "tokens": n, "seconds": round(elapsed, 2),
+        "skills": prompt_info.get("skills") or [],
+        "file_read": prompt_info.get("file_read") or [],
+        "web_sources": prompt_info.get("web_sources") or [],
+        "project": prompt_info.get("project"),
+        "prompt_chars": prompt_info.get("prompt_chars"),
+        "tps": round(n / elapsed, 1), "stopped": stop_event.is_set(), "loop_cut": loop_cut,
+    }
+
+
+def generate_stream(chat, settings, web_results=None):
     """Генератор событий SSE: token / done / error."""
+    if active_backend == "llamacpp":
+        yield from generate_stream_llamacpp(chat, settings, web_results=web_results)
+        return
     from transformers import TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList
 
     loop_state = {"cut": None, "checked": 0}
@@ -2995,7 +3891,7 @@ def generate_stream(chat, settings):
 
     prompt_len_box = [0]
 
-    messages = build_prompt_messages(chat)
+    messages = build_prompt_messages(chat, web_results=web_results)
     prompt_info = getattr(LAST_PROMPT_INFO, "value", None) or {}
     temperature = float(settings.get("temperature", 0.7))
     max_new = int(settings.get("max_new_tokens", 2048))
@@ -3099,6 +3995,7 @@ def generate_stream(chat, settings):
     # последний токен может быть EOS — не считаем его как текст, но для скорости это неважно
     yield {"type": "done", "text": answer, "tokens": n, "seconds": round(elapsed, 2),
            "skills": prompt_info.get("skills") or [], "file_read": prompt_info.get("file_read") or [],
+           "web_sources": prompt_info.get("web_sources") or [], "project": prompt_info.get("project"),
            "prompt_chars": prompt_info.get("prompt_chars"),
            "tps": round(n / elapsed, 1), "stopped": stop_event.is_set(), "loop_cut": loop_cut}
 
@@ -3235,13 +4132,32 @@ class Handler(BaseHTTPRequestHandler):
             s["active_model"] = info
             s["models"] = discover_models()
             s["generating_chat"] = generating["chat_id"]
-            if torch is not None and s["status"] == "ready":
-                try:
-                    if torch.cuda.is_available():
-                        s["vram_used_gb"] = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
-                except Exception:
-                    pass
+            hw = detect_hardware()
+            ov = store["settings"].get("hw_profile", "auto")
+            s["hw_profile"] = ov
+            s["hardware"] = {
+                "vendor": hw.get("vendor"),
+                "gpu_name": hw.get("gpu_name"),
+                "gpu_short": hw.get("gpu_short"),
+                "vram_total_mb": hw.get("vram_total_mb"),
+                "ram_total_gb": hw.get("ram_total_gb"),
+                "cpu_threads": hw.get("cpu_threads"),
+                "profile": active_profile or compute_auto_profile(hw, backend=info.get("backend", "llamacpp"), override=ov),
+            }
+            vs = get_vram_stats()
+            s["vram_used_mb"] = vs.get("vram_used_mb")
+            s["vram_total_mb"] = vs.get("vram_total_mb")
+            s["vram_free_mb"] = vs.get("vram_free_mb")
+            s["vram_pct"] = vs.get("vram_pct")
+            if vs.get("vram_used_gb") is not None:
+                s["vram_used_gb"] = vs["vram_used_gb"]
+            if vs.get("vram_total_gb") is not None:
+                s["vram_total_gb"] = vs["vram_total_gb"]
             self._send(200, s)
+            return
+        if path == "/api/projects":
+            with projects_lock:
+                self._send(200, {"projects": list(projects_store["projects"])})
             return
         if path == "/api/chats":
             with store_lock:
@@ -3284,12 +4200,73 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         if path == "/api/chats":
+            body = self._json_body()
+            pid = (body.get("project_id") or "").strip() or None
+            if pid and not find_project(pid):
+                pid = None
             with store_lock:
                 c = {"id": uuid.uuid4().hex[:12], "title": "Новый чат",
                      "created": now_iso(), "updated": now_iso(), "messages": []}
+                if pid:
+                    c["project_id"] = pid
                 store["chats"].append(c)
                 save_store()
                 self._send(200, c)
+            return
+        if path == "/api/projects":
+            body = self._json_body()
+            name = str(body.get("name") or "").strip()[:80]
+            if not name:
+                self._send(400, {"ok": False, "error": "Укажите название проекта"})
+                return
+            instr = str(body.get("instructions") or "").strip()[:8000]
+            files = resolve_attachments(body.get("files"))
+            p = {"id": uuid.uuid4().hex[:10], "name": name, "instructions": instr,
+                 "files": files, "created": now_iso(), "updated": now_iso()}
+            with projects_lock:
+                projects_store["projects"].append(p)
+                save_projects()
+            self._send(200, {"ok": True, "project": p})
+            return
+        if path.startswith("/api/projects/"):
+            pid = path[len("/api/projects/"):]
+            body = self._json_body()
+            with projects_lock:
+                p = find_project(pid)
+                if not p:
+                    self._send(404, {"ok": False, "error": "Проект не найден"})
+                    return
+                old_ids = {a["id"] for a in (p.get("files") or []) if isinstance(a, dict) and a.get("id")}
+                if "name" in body:
+                    nm = str(body.get("name") or "").strip()[:80]
+                    if nm:
+                        p["name"] = nm
+                if "instructions" in body:
+                    p["instructions"] = str(body.get("instructions") or "").strip()[:8000]
+                if "files" in body:
+                    p["files"] = resolve_attachments(body.get("files"))
+                p["updated"] = now_iso()
+                save_projects()
+                new_ids = {a["id"] for a in (p.get("files") or []) if isinstance(a, dict) and a.get("id")}
+            removed = old_ids - new_ids
+            if removed:
+                delete_uploads(removed, keep=referenced_upload_ids())
+            self._send(200, {"ok": True, "project": p})
+            return
+        if path == "/api/model/eco":
+            touch()
+            ok, msg, code_http = reload_with_profile("eco")
+            self._send(code_http, {"ok": ok, "message": msg, "status": state["status"], "profile": active_profile})
+            return
+        if path == "/api/model/profile":
+            touch()
+            body = self._json_body()
+            hp = str(body.get("profile") or "auto").strip().lower()
+            if hp not in ("auto", "max", "balanced", "eco", "cpu"):
+                self._send(400, {"ok": False, "message": "Неизвестный профиль"})
+                return
+            ok, msg, code_http = reload_with_profile(hp)
+            self._send(code_http, {"ok": ok, "message": msg, "status": state["status"], "profile": active_profile})
             return
         if path == "/api/skills":
             self.handle_skills()
@@ -3297,11 +4274,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             body = self._json_body()
             with store_lock:
+                old_hp = store["settings"].get("hw_profile", "auto")
                 merged = dict(store["settings"])
                 merged.update(body.get("settings", body))
                 store["settings"] = sanitize_settings(merged)
+                new_hp = store["settings"].get("hw_profile", "auto")
                 save_store()
-                self._send(200, {"settings": store["settings"]})
+                st_out = dict(store["settings"])
+            if new_hp != old_hp and is_model_loaded() and not gen_lock.locked():
+                threading.Thread(target=reload_with_profile, args=(new_hp,), daemon=True).start()
+            self._send(200, {"settings": st_out, "profile_reloading": new_hp != old_hp})
             return
         if path in ("/api/vram/clear", "/api/model/sleep"):
             touch()
@@ -3354,7 +4336,7 @@ class Handler(BaseHTTPRequestHandler):
                     import base64
                     obj = json.loads(body.decode("utf-8"))
                     name = str(obj.get("name") or "file")
-                    data = base64.b64decode(obj.get("data") or "")
+                    data = base64.b64decode(obj.get("data") or obj.get("data_b64") or "")
                 elif "multipart/form-data" in ctype:
                     from email.parser import BytesParser
                     from email.policy import HTTP
@@ -3437,6 +4419,26 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/chat":
             self.handle_chat()
+            return
+        if path.startswith("/api/chats/") and path.endswith("/project"):
+            cid = path[len("/api/chats/"):-len("/project")]
+            body = self._json_body()
+            pid = (body.get("project_id") or "").strip() or None
+            if pid and not find_project(pid):
+                self._send(404, {"error": "Проект не найден"})
+                return
+            with store_lock:
+                c = find_chat(cid)
+                if not c:
+                    self._send(404, {"error": "Чат не найден"})
+                    return
+                if pid:
+                    c["project_id"] = pid
+                else:
+                    c.pop("project_id", None)
+                c["updated"] = now_iso()
+                save_store()
+                self._send(200, chat_summary(c))
             return
         if path.startswith("/api/chats/") and path.endswith("/rename"):
             cid = path[len("/api/chats/"):-len("/rename")]
@@ -3529,6 +4531,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path = urlparse(self.path).path
+        if path.startswith("/api/projects/"):
+            pid = path[len("/api/projects/"):]
+            with projects_lock:
+                p = find_project(pid)
+                if not p:
+                    self._send(404, {"ok": False, "error": "Проект не найден"})
+                    return
+                old_ids = {a["id"] for a in (p.get("files") or []) if isinstance(a, dict) and a.get("id")}
+                projects_store["projects"] = [x for x in projects_store["projects"] if x.get("id") != pid]
+                save_projects()
+            with store_lock:
+                changed = False
+                for c in store["chats"]:
+                    if c.get("project_id") == pid:
+                        c.pop("project_id", None)
+                        changed = True
+                if changed:
+                    save_store()
+            if old_ids:
+                delete_uploads(old_ids, keep=referenced_upload_ids())
+            self._send(200, {"ok": True})
+            return
         if path.startswith("/api/chats/"):
             cid = path[len("/api/chats/"):]
             if generating["chat_id"] == cid:
@@ -3550,6 +4574,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self._json_body()
         text = str(body.get("message", "")).strip()
         cid = body.get("chat_id")
+        req_pid = (body.get("project_id") or "").strip() or None
+        use_web = bool(body.get("web_search"))
         regenerate = bool(body.get("regenerate"))
         edit_index = body.get("edit_index")
         new_atts = resolve_attachments(body.get("attachments"))
@@ -3568,7 +4594,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with state_lock:
                 st = state["status"]
-            if st != "ready" or model is None:
+            if st != "ready" or not is_model_loaded():
                 if not ensure_loaded():
                     self._send(503, {"error": state["message"] if state["status"] == "error" else "Модель не успела загрузиться"})
                     return
@@ -3589,6 +4615,8 @@ class Handler(BaseHTTPRequestHandler):
                 if chat is None:
                     chat = {"id": uuid.uuid4().hex[:12], "title": "Новый чат",
                             "created": now_iso(), "updated": now_iso(), "messages": []}
+                    if req_pid and find_project(req_pid):
+                        chat["project_id"] = req_pid
                     store["chats"].append(chat)
                 msgs = chat.setdefault("messages", [])
                 if edit_index is not None:
@@ -3646,10 +4674,29 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pre_skills = []
             self._sse({"type": "start", "chat_id": cid, "title": title, "skills": pre_skills})
+            web_results = []
+            if use_web:
+                q_search = text
+                if not q_search:
+                    for m in reversed(chat.get("messages", [])):
+                        if m.get("role") == "user" and (m.get("content") or "").strip():
+                            q_search = m["content"].strip()
+                            break
+                if q_search:
+                    try:
+                        self._sse({"type": "status", "text": "Ищу в сети..."})
+                    except Exception:
+                        pass
+                    web_results = web_search(q_search, max_results=5)
+                    log(f"Веб-поиск '{q_search[:60]}': найдено {len(web_results)} источников")
+                    try:
+                        self._sse({"type": "web", "sources": web_results})
+                    except Exception:
+                        pass
             final = None
             client_gone = False
             try:
-                for ev in generate_stream(chat, settings):
+                for ev in generate_stream(chat, settings, web_results=web_results):
                     if ev["type"] in ("done", "error"):
                         final = ev
                         break
@@ -3681,6 +4728,8 @@ class Handler(BaseHTTPRequestHandler):
                         m["skills"] = final["skills"]
                     if final.get("file_read"):
                         m["file_read"] = final["file_read"]
+                    if final.get("web_sources"):
+                        m["web_sources"] = final["web_sources"]
                     c["messages"].append(m)
                     c["updated"] = now_iso()
                     save_store()
@@ -3707,6 +4756,7 @@ def shutdown_later():
     # ждём окончания генерации, затем выходим и освобождаем VRAM
     got = gen_lock.acquire(timeout=15)
     log("Сервер остановлен, выход")
+    _stop_llama_server()
     try:
         if torch is not None and torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -3995,6 +5045,7 @@ def main():
     global NO_TRAY
     NO_TRAY = "--no-tray" in args
     load_store()
+    load_projects()
     try:
         cleanup_orphan_uploads()
     except Exception:

@@ -371,6 +371,68 @@
   #drop-zone.show { display: flex; }
   .dz-box { border: 1px dashed var(--accent); border-radius: 14px; padding: 36px 48px; color: var(--text); font-size: 15px; background: var(--panel); }
   .dot.sleeping { background: var(--muted); }
+
+  /* Projects in sidebar */
+  .section-row{display:flex;align-items:center;justify-content:space-between;padding:8px 14px 4px}
+  .section-row .section-label{padding:0}
+  .proj-add-btn{border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:6px;padding:1px 7px;font-size:11px;cursor:pointer}
+  .proj-add-btn:hover{border-color:var(--accent);color:var(--accent)}
+  #project-list{padding:0 8px 6px;display:flex;flex-direction:column;gap:2px;max-height:145px;overflow-y:auto}
+  .proj-item{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;cursor:pointer;font-size:12.5px;color:var(--text);transition:background .12s}
+  .proj-item:hover{background:var(--hover)}
+  .proj-item.active{background:var(--accent-soft,rgba(97,92,237,.12));color:var(--accent);font-weight:500}
+  .proj-item .p-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .proj-item .p-badge{font-size:10.5px;color:var(--muted);background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:0 6px}
+  .proj-item .p-edit{opacity:0;border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;padding:0 4px}
+  .proj-item:hover .p-edit{opacity:1}
+  .proj-item .p-edit:hover{color:var(--accent)}
+
+  /* Web search toggle button */
+  .attach.web-btn{display:inline-flex;align-items:center;gap:4px}
+  .attach.web-btn.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .web-sources{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .web-src-pill{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:3px 8px;border-radius:999px;border:1px solid var(--border);background:var(--surface,#f8f8fb);color:var(--accent);text-decoration:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .web-src-pill:hover{border-color:var(--accent);background:rgba(97,92,237,.08)}
+
+  /* Syntax highlighting */
+  .cb-head .cb-btns{display:flex;gap:6px;align-items:center}
+  .cb-head .preview-btn{border:1px solid rgba(97,92,237,.35);background:rgba(97,92,237,.1);color:var(--accent);border-radius:6px;padding:2px 8px;font-size:11.5px;cursor:pointer}
+  .cb-head .preview-btn:hover{background:var(--accent);color:#fff}
+  .hl-kw{color:#7c3aed;font-weight:600}
+  .hl-str{color:#059669}
+  .hl-num{color:#d97706}
+  .hl-com{color:#6b7280;font-style:italic}
+  .hl-fn{color:#2563eb}
+  .hl-tag{color:#dc2626}
+  .hl-attr{color:#9333ea}
+  .hl-key{color:#0284c7}
+
+  /* Code preview modal */
+  #code-preview-overlay .modal{width:min(920px,94vw);max-height:88vh;display:flex;flex-direction:column}
+  #code-preview-frame{width:100%;height:62vh;border:1px solid var(--border);border-radius:10px;background:#fff}
+
+  /* Project modal files */
+  .proj-files{display:flex;flex-direction:column;gap:5px;margin:6px 0 10px;max-height:150px;overflow-y:auto}
+  .proj-file-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border:1px solid var(--border);border-radius:8px;font-size:12px;background:var(--bg)}
+  .proj-file-row button{border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:14px}
+  .proj-file-row button:hover{color:#dc2626}
+
+  /* VRAM bar & warning states */
+  .vram-wrap{margin-top:3px}
+  .vram.warn{color:#d97706;font-weight:600}
+  .vram.crit{color:#dc2626;font-weight:600}
+  .vram-bar{height:4px;border-radius:99px;background:var(--border);overflow:hidden;margin-top:3px;display:none}
+  .vram-bar.show{display:block}
+  .vram-bar-fill{height:100%;width:0%;background:var(--accent);transition:width .25s,background .25s}
+  .vram-bar-fill.warn{background:#d97706}
+  .vram-bar-fill.crit{background:#dc2626}
+  .hw-box{font-size:12px;color:var(--muted);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px;line-height:1.45}
+  .hw-box strong{color:var(--text)}
+  .mini.speaking{color:#fff;background:var(--accent);border-color:var(--accent)}
+  #vram-warn-overlay .modal{width:min(480px,92vw)}
+  .vram-warn-stats{background:rgba(220,38,38,.08);border:1px solid rgba(220,38,38,.28);color:var(--text);border-radius:10px;padding:10px 12px;margin:10px 0 14px;font-size:13px;line-height:1.5}
+  .vram-warn-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+
 </style>
 </head>
 <body>
@@ -381,11 +443,19 @@
   </div>
   <button class="new-chat" id="btn-new"><span class="plus">+</span> Новый чат</button>
   <div class="search-box"><input id="chat-search" type="search" placeholder="Поиск" autocomplete="off"></div>
+  <div class="section-row">
+    <div class="section-label">Проекты</div>
+    <button class="proj-add-btn" id="btn-new-project" title="Создать проект с базой знаний">+ Проект</button>
+  </div>
+  <div id="project-list"></div>
   <div class="section-label">Чаты</div>
   <div id="chat-list"></div>
   <div class="side-bottom">
-    <div class="status"><span class="dot loading" id="status-dot"></span><span class="txt" id="status-text">Загружаю модель на RTX 4050...</span></div>
-    <div class="vram" id="vram-text"></div>
+    <div class="status"><span class="dot loading" id="status-dot"></span><span class="txt" id="status-text">Загружаю модель...</span></div>
+    <div class="vram-wrap">
+      <div class="vram" id="vram-text"></div>
+      <div class="vram-bar" id="vram-bar"><div class="vram-bar-fill" id="vram-bar-fill"></div></div>
+    </div>
     <div class="side-actions">
       <button class="side-btn" id="btn-settings" title="Все параметры модели">Настройки</button>
       <button class="side-btn" id="btn-vram" title="Выгрузить модель из видеопамяти. При следующем сообщении она загрузится снова">Освободить VRAM</button>
@@ -423,6 +493,7 @@
       <div id="attach-list"></div>
       <div class="input-box">
         <button class="attach" id="btn-attach" title="Прикрепить любой файл: документы, таблицы, презентации, PDF, архивы, изображения">Прикрепить файл</button>
+        <button class="attach web-btn" id="btn-web" type="button" title="Искать свежую информацию в интернете перед ответом (бесплатно, без API-ключей)">Поиск в сети</button>
         <input type="file" id="file-input" multiple hidden>
         <textarea id="input" rows="1" placeholder="Напишите сообщение..." autofocus></textarea>
         <button class="attach mic" id="btn-mic" title="Голосовой ввод" aria-label="Голосовой ввод">Микрофон</button>
@@ -477,6 +548,19 @@
         </select>
       </div>
     </div>
+    <div class="row">
+      <div>
+        <label for="set-hw-profile">Профиль железа (GPU / CPU)</label>
+        <select id="set-hw-profile">
+          <option value="auto">Авто (под видеокарту ПК)</option>
+          <option value="max">Максимум (GPU ≥12 ГБ)</option>
+          <option value="balanced">Оптимальный (GPU 6–8 ГБ)</option>
+          <option value="eco">Экономный (GPU + CPU)</option>
+          <option value="cpu">Только CPU (без видеокарты)</option>
+        </select>
+      </div>
+    </div>
+    <div class="hw-box" id="set-hw-info">Определяю железо...</div>
     <div class="hotkey-note">Открыть окно из любого места: Ctrl+Alt+Q. Закрытие окна не выключает модель, она остаётся в трее.</div>
     <div class="modal-actions">
       <button class="btn left" id="set-reset">Сбросить</button>
@@ -530,12 +614,66 @@
     <div class="modal-actions"><button type="button" class="top-btn" id="skill-new">+ Новый навык</button><button type="button" class="top-btn" id="skill-save" style="display:none">Сохранить навык</button><button type="button" class="top-btn" id="skills-close">Закрыть</button></div>
   </div>
 </div>
+
+<div class="overlay" id="project-overlay">
+  <div class="modal">
+    <h2 id="proj-modal-title">Новый проект</h2>
+    <label for="proj-name">Название проекта</label>
+    <input type="text" id="proj-name" placeholder="Например: Курсовая, Рабочий проект...">
+    <label for="proj-instructions">Системные правила проекта (применяются ко всем чатам внутри)</label>
+    <textarea id="proj-instructions" placeholder="Опишите стиль, требования, термины или формат ответов для этого проекта..."></textarea>
+    <label>Файлы базы знаний проекта</label>
+    <div class="proj-files" id="proj-files-list"></div>
+    <div style="margin-bottom:10px">
+      <button type="button" class="top-btn" id="proj-add-file">+ Добавить файлы</button>
+      <input type="file" id="proj-file-input" multiple hidden>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn left" id="proj-delete" style="display:none;color:#dc2626">Удалить проект</button>
+      <button type="button" class="btn" id="proj-cancel">Отмена</button>
+      <button type="button" class="btn primary" id="proj-save">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="code-preview-overlay">
+  <div class="modal">
+    <h2 id="code-preview-title">Превью</h2>
+    <iframe id="code-preview-frame" sandbox="allow-scripts"></iframe>
+    <div class="modal-actions">
+      <button type="button" class="top-btn" id="code-preview-close">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="vram-warn-overlay">
+  <div class="modal">
+    <h2>Память видеокарты почти заполнена</h2>
+    <div class="vram-warn-stats" id="vram-warn-stats">Видеопамять близка к пределу.</div>
+    <div style="font-size:13px;color:var(--muted);margin-bottom:14px">Вы можете продолжить работу как есть, переключить модель в экономный режим (часть слоёв на CPU) или выгрузить модель из видеопамяти.</div>
+    <div class="vram-warn-actions">
+      <button type="button" class="btn" id="vram-unload">Выгрузить модель</button>
+      <button type="button" class="btn" id="vram-eco">Экономный режим (GPU+CPU)</button>
+      <button type="button" class="btn primary" id="vram-continue">Продолжить</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const feed = $("feed"), messagesEl = $("messages"), input = $("input");
   let chats = [];
+  let projects = [];
+  let activeProjectId = null;
+  let editingProjectId = null;
+  let editingProjectFiles = [];
+  let webSearchOn = false;
+  let lastStatus = null;
+  let vramWarnDismissedAt = 0;
+  let vramPendingSend = null;
+  let currentSpeakingBtn = null;
   let currentId = null;
   let currentChat = null;
   let modelReady = false;
@@ -625,6 +763,201 @@
     flushPara(); closeList(); flushQuote();
     return html;
   }
+  function highlightCode(escaped, lang) {
+    const l = (lang || "").toLowerCase();
+    if (!escaped) return "";
+    const tokens = [];
+    const hold = (cls, txt) => { tokens.push('<span class="hl-' + cls + '">' + txt + '</span>'); return "\u0001" + (tokens.length - 1) + "\u0001"; };
+    let s = escaped;
+    if (l === "json") {
+      s = s.replace(/&quot;([^&]|&(?!quot;))*?&quot;(?=\s*:)/g, m => hold("key", m));
+      s = s.replace(/&quot;([^&]|&(?!quot;))*?&quot;/g, m => hold("str", m));
+      s = s.replace(/\b(true|false|null)\b/g, m => hold("kw", m));
+      s = s.replace(/\b-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g, m => hold("num", m));
+      return s.replace(/\u0001(\d+)\u0001/g, (_, i) => tokens[+i]);
+    }
+    if (l === "html" || l === "htm" || l === "xml" || l === "svg") {
+      s = s.replace(/&lt;!--[\s\S]*?--&gt;/g, m => hold("com", m));
+      s = s.replace(/(&lt;\/?)([a-zA-Z][\w:-]*)([\s\S]*?)(\/?&gt;)/g, (_, o, tag, attrs, c) => {
+        const a = attrs.replace(/([a-zA-Z_:][\w:.-]*)(\s*=\s*)(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;)/g,
+          (__, k, eq, v) => hold("attr", k) + eq + hold("str", v));
+        return o + hold("tag", tag) + a + c;
+      });
+      return s.replace(/\u0001(\d+)\u0001/g, (_, i) => tokens[+i]);
+    }
+    if (l === "css") {
+      s = s.replace(/\/\*[\s\S]*?\*\//g, m => hold("com", m));
+      s = s.replace(/(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;)/g, m => hold("str", m));
+      s = s.replace(/([a-zA-Z-]+)(\s*:)/g, (_, k, c) => hold("attr", k) + c);
+      s = s.replace(/#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms)?\b/g, m => hold("num", m));
+      return s.replace(/\u0001(\d+)\u0001/g, (_, i) => tokens[+i]);
+    }
+    if (["py", "python", "bash", "sh", "shell", "zsh", "yaml", "yml", "ps1", "powershell"].includes(l)) {
+      s = s.replace(/(^|\s)(#[^\n]*)/gm, (_, p, c) => p + hold("com", c));
+    } else if (l === "sql") {
+      s = s.replace(/(--[^\n]*)/g, m => hold("com", m));
+    } else {
+      s = s.replace(/\/\*[\s\S]*?\*\//g, m => hold("com", m));
+      s = s.replace(/(^|[^:])(\/\/[^\n]*)/gm, (_, p, c) => p + hold("com", c));
+    }
+    s = s.replace(/(&quot;(?:\\.|[^&]|&(?!quot;))*?&quot;|&#39;(?:\\.|[^&]|&(?!#39;))*?&#39;|\x60[^\x60]*?\x60)/g, m => hold("str", m));
+    s = s.replace(/\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b/g, m => hold("num", m));
+    const kwMap = {
+      py: "def|class|return|if|elif|else|for|while|in|import|from|as|try|except|finally|with|yield|async|await|lambda|pass|break|continue|True|False|None|and|or|not|is|raise|global|nonlocal",
+      js: "function|const|let|var|return|if|else|for|while|do|switch|case|break|continue|class|extends|new|this|super|import|export|default|from|try|catch|finally|throw|async|await|typeof|instanceof|true|false|null|undefined|interface|type",
+      c: "int|void|char|float|double|long|short|bool|const|static|struct|class|public|private|protected|return|if|else|for|while|switch|case|break|continue|include|define|new|delete|nullptr|true|false|auto|namespace|using|template",
+      sql: "SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|DROP|ALTER|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP|BY|ORDER|LIMIT|AS|AND|OR|NOT|NULL|PRIMARY|KEY|INDEX|DISTINCT|COUNT|SUM|AVG",
+      sh: "if|then|else|elif|fi|for|do|done|while|case|esac|function|export|local|return|echo|cd|ls|grep|awk|sed|curl|git|python|pip|npm",
+    };
+    const key = ["py", "python"].includes(l) ? "py"
+      : ["js", "javascript", "ts", "typescript", "jsx", "tsx"].includes(l) ? "js"
+      : ["c", "cpp", "c++", "h", "hpp", "cs", "csharp", "java", "go", "rust", "rs"].includes(l) ? "c"
+      : l === "sql" ? "sql"
+      : ["sh", "bash", "shell", "zsh", "ps1", "powershell"].includes(l) ? "sh" : "js";
+    const kwRe = new RegExp("\\b(" + kwMap[key] + ")\\b", l === "sql" ? "gi" : "g");
+    s = s.replace(kwRe, m => hold("kw", m));
+    s = s.replace(/\b([a-zA-Z_]\w*)(?=\s*\()/g, m => hold("fn", m));
+    return s.replace(/\u0001(\d+)\u0001/g, (_, i) => tokens[+i]);
+  }
+
+  function renderMermaidSvg(src) {
+    const lines = (src || "").split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith("%%"));
+    const first = (lines[0] || "").toLowerCase();
+    const escSvg = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    if (first.startsWith("sequencediagram")) {
+      const actors = [], msgs = [];
+      const addActor = (a) => { if (a && !actors.includes(a)) actors.push(a); };
+      for (const ln of lines.slice(1)) {
+        const pm = /^(?:participant|actor)\s+([^\s]+)(?:\s+as\s+(.+))?$/i.exec(ln);
+        if (pm) { addActor(pm[1]); continue; }
+        const mm = /^([^\s:-]+)\s*(--?>>?|-x|--x)\s*([^\s:]+)\s*:\s*(.*)$/.exec(ln);
+        if (mm) { addActor(mm[1]); addActor(mm[3]); msgs.push({ from: mm[1], arr: mm[2], to: mm[3], text: mm[4] }); }
+      }
+      if (!actors.length) return '<pre style="padding:16px">' + escSvg(src) + '</pre>';
+      const colW = 170, padX = 60, topY = 24, stepY = 52;
+      const W = Math.max(460, actors.length * colW + padX * 2);
+      const H = Math.max(240, topY + 60 + msgs.length * stepY + 40);
+      let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" style="font-family:Segoe UI,Arial,sans-serif;background:#fff">';
+      svg += '<defs><marker id="m-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#615CED"/></marker></defs>';
+      const ax = {};
+      actors.forEach((a, i) => {
+        const x = padX + i * colW + colW / 2;
+        ax[a] = x;
+        svg += '<line x1="' + x + '" y1="' + (topY + 34) + '" x2="' + x + '" y2="' + (H - 20) + '" stroke="#d4d4e0" stroke-dasharray="5,4"/>';
+        svg += '<rect x="' + (x - 58) + '" y="' + topY + '" width="116" height="34" rx="8" fill="#f3f2ff" stroke="#615CED" stroke-width="1.5"/>';
+        svg += '<text x="' + x + '" y="' + (topY + 21) + '" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2333">' + escSvg(a) + '</text>';
+      });
+      msgs.forEach((m, i) => {
+        const y = topY + 70 + i * stepY;
+        const x1 = ax[m.from], x2 = ax[m.to];
+        const dashed = m.arr.startsWith("--") ? ' stroke-dasharray="6,4"' : "";
+        svg += '<line x1="' + x1 + '" y1="' + y + '" x2="' + x2 + '" y2="' + y + '" stroke="#615CED" stroke-width="1.8"' + dashed + ' marker-end="url(#m-arr)"/>';
+        svg += '<text x="' + ((x1 + x2) / 2) + '" y="' + (y - 7) + '" text-anchor="middle" font-size="12" fill="#374151">' + escSvg(m.text) + '</text>';
+      });
+      return svg + "</svg>";
+    }
+    const lr = /\b(lr|rl)\b/i.test(first);
+    const nodes = new Map(), edges = [];
+    const parseNode = (raw) => {
+      raw = raw.trim();
+      let m = /^([A-Za-z0-9_]+)\s*\(\((.+)\)\)$/.exec(raw); if (m) return { id: m[1], label: m[2], shape: "circle" };
+      m = /^([A-Za-z0-9_]+)\s*\{(.+)\}$/.exec(raw); if (m) return { id: m[1], label: m[2], shape: "diamond" };
+      m = /^([A-Za-z0-9_]+)\s*\((.+)\)$/.exec(raw); if (m) return { id: m[1], label: m[2], shape: "round" };
+      m = /^([A-Za-z0-9_]+)\s*\[(.+)\]$/.exec(raw); if (m) return { id: m[1], label: m[2], shape: "rect" };
+      m = /^([A-Za-z0-9_]+)$/.exec(raw); if (m) return { id: m[1], label: m[1], shape: "rect" };
+      return null;
+    };
+    const ensureNode = (n) => {
+      if (!n) return;
+      const clean = n.label.replace(/^["']|["']$/g, "");
+      if (!nodes.has(n.id) || (n.label !== n.id)) nodes.set(n.id, { id: n.id, label: clean, shape: n.shape });
+    };
+    for (const ln of lines.slice(1)) {
+      if (/^(subgraph|end|style|classDef|class|click)\b/i.test(ln)) continue;
+      const em = /^(.+?)\s*(-->|-.->|==>|---)\s*(?:\|([^|]+)\|\s*)?(.+)$/.exec(ln);
+      if (em) {
+        const a = parseNode(em[1]), b = parseNode(em[4]);
+        if (a && b) { ensureNode(a); ensureNode(b); edges.push({ from: a.id, to: b.id, label: (em[3] || "").trim(), style: em[2] }); }
+      } else {
+        const a = parseNode(ln); if (a) ensureNode(a);
+      }
+    }
+    if (!nodes.size) return '<pre style="padding:16px">' + escSvg(src) + '</pre>';
+    const ids = Array.from(nodes.keys());
+    const indeg = {}, adj = {}, layer = {};
+    ids.forEach(id => { indeg[id] = 0; adj[id] = []; layer[id] = 0; });
+    edges.forEach(e => { adj[e.from].push(e.to); indeg[e.to]++; });
+    const q = ids.filter(id => indeg[id] === 0);
+    if (!q.length) q.push(ids[0]);
+    const visited = new Set(q);
+    while (q.length) {
+      const u = q.shift();
+      for (const v of adj[u]) {
+        layer[v] = Math.max(layer[v], layer[u] + 1);
+        if (!visited.has(v)) { visited.add(v); q.push(v); }
+      }
+    }
+    const groups = new Map();
+    ids.forEach(id => { const l = layer[id]; if (!groups.has(l)) groups.set(l, []); groups.get(l).push(id); });
+    const boxW = 160, boxH = 44, gapX = 54, gapY = 66, pad = 36;
+    const pos = {};
+    let maxX = 0, maxY = 0;
+    const sortedL = Array.from(groups.keys()).sort((a, b) => a - b);
+    sortedL.forEach((l, li) => {
+      const arr = groups.get(l);
+      arr.forEach((id, idx) => {
+        const x = lr ? pad + li * (boxW + gapX) : pad + idx * (boxW + gapX);
+        const y = lr ? pad + idx * (boxH + gapY) : pad + li * (boxH + gapY);
+        pos[id] = { x, y, cx: x + boxW / 2, cy: y + boxH / 2 };
+        maxX = Math.max(maxX, x + boxW + pad);
+        maxY = Math.max(maxY, y + boxH + pad);
+      });
+    });
+    let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + maxX + '" height="' + maxY + '" viewBox="0 0 ' + maxX + ' ' + maxY + '" style="font-family:Segoe UI,Arial,sans-serif;background:#fff">';
+    svg += '<defs><marker id="f-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#615CED"/></marker></defs>';
+    edges.forEach(e => {
+      const a = pos[e.from], b = pos[e.to]; if (!a || !b) return;
+      const x1 = lr ? a.x + boxW : a.cx, y1 = lr ? a.cy : a.y + boxH;
+      const x2 = lr ? b.x : b.cx, y2 = lr ? b.cy : b.y;
+      const dash = e.style === "-.->" ? ' stroke-dasharray="5,4"' : "";
+      const sw = e.style === "==>" ? "2.6" : "1.8";
+      svg += '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="#615CED" stroke-width="' + sw + '"' + dash + ' marker-end="url(#f-arr)"/>';
+      if (e.label) {
+        svg += '<rect x="' + ((x1 + x2) / 2 - 34) + '" y="' + ((y1 + y2) / 2 - 11) + '" width="68" height="20" rx="4" fill="#fff"/>';
+        svg += '<text x="' + ((x1 + x2) / 2) + '" y="' + ((y1 + y2) / 2 + 3) + '" text-anchor="middle" font-size="11.5" fill="#4b5563">' + escSvg(e.label) + '</text>';
+      }
+    });
+    ids.forEach(id => {
+      const n = nodes.get(id), p = pos[id];
+      if (n.shape === "diamond") {
+        const pts = p.cx + "," + (p.y - 6) + " " + (p.x + boxW) + "," + p.cy + " " + p.cx + "," + (p.y + boxH + 6) + " " + p.x + "," + p.cy;
+        svg += '<polygon points="' + pts + '" fill="#fefce8" stroke="#d97706" stroke-width="1.6"/>';
+      } else {
+        const rx = n.shape === "round" || n.shape === "circle" ? 22 : 9;
+        svg += '<rect x="' + p.x + '" y="' + p.y + '" width="' + boxW + '" height="' + boxH + '" rx="' + rx + '" fill="#f5f4ff" stroke="#615CED" stroke-width="1.6"/>';
+      }
+      const lbl = n.label.length > 22 ? n.label.slice(0, 21) + "…" : n.label;
+      svg += '<text x="' + p.cx + '" y="' + (p.cy + 4) + '" text-anchor="middle" font-size="12.5" font-weight="500" fill="#1f2333">' + escSvg(lbl) + '</text>';
+    });
+    return svg + "</svg>";
+  }
+
+  function openCodePreview(lang, rawCode) {
+    const l = (lang || "").toLowerCase();
+    $("code-preview-title").textContent = "Превью (" + (l || "код").toUpperCase() + ")";
+    let doc = "";
+    if (l === "mermaid") {
+      const svg = renderMermaidSvg(rawCode);
+      doc = '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:20px;display:flex;justify-content:center;align-items:flex-start;background:#fff;font-family:Segoe UI,Arial,sans-serif}</style></head><body>' + svg + '</body></html>';
+    } else if (l === "svg") {
+      doc = '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;padding:20px;display:flex;justify-content:center;align-items:center;min-height:90vh;background:#fff}</style></head><body>' + rawCode + '</body></html>';
+    } else {
+      doc = rawCode;
+    }
+    $("code-preview-frame").srcdoc = doc;
+    $("code-preview-overlay").classList.add("show");
+  }
+
   function renderMarkdown(text) {
     const src = esc(text || "");
     const parts = src.split(/(\x60{3}[\s\S]*?(?:\x60{3}|$))/g);
@@ -640,7 +973,10 @@
         else if (!closed) { lang = ""; code = ""; }
         else { code = body; lang = ""; }
         code = code.replace(/\n$/, "");
-        html += '<div class="codeblock"><div class="cb-head"><span>' + (lang || "код") + '</span><button class="copy">Копировать</button></div><pre><code>' + code + "</code></pre></div>";
+        const low = lang.toLowerCase();
+        const canPrev = ["html", "htm", "svg", "mermaid"].includes(low);
+        const prevBtn = canPrev ? '<button class="preview-btn" data-lang="' + esc(low) + '">Превью</button>' : "";
+        html += '<div class="codeblock" data-lang="' + esc(low) + '"><div class="cb-head"><span>' + (lang || "код") + '</span><div class="cb-btns">' + prevBtn + '<button class="copy">Копировать</button></div></div><pre><code>' + highlightCode(code, low) + "</code></pre></div>";
       } else if (part) {
         html += renderBlocks(part);
       }
@@ -662,6 +998,7 @@
     if (m.tokens != null) s += "<span>" + m.tokens + " ток.</span>";
     if (m.seconds != null) s += "<span>" + m.seconds + " с</span>";
     if (m.stopped) s += "<span>остановлено</span>";
+    s += '<button class="mini" data-act="tts">Прослушать</button>';
     s += '<button class="mini" data-act="copy-msg">Копировать ответ</button>';
     if (isLast) s += '<button class="mini" data-act="regen">Перегенерировать</button>';
     return '<div class="stats">' + s + "</div>";
@@ -699,7 +1036,7 @@
     const msgs = currentChat ? currentChat.messages : [];
     $("chat-title").textContent = currentChat ? (currentChat.title || "Новый чат") : "Новый чат";
     if (!msgs.length) {
-      messagesEl.innerHTML = '<div class="welcome"><h1>Новый диалог с Qwen3-4B</h1><p>Локальная модель Qwen3-4B на вашей RTX 4050. Сообщения никуда не отправляются.</p>' +
+      messagesEl.innerHTML = '<div class="welcome"><h1>Новый диалог с Qwen3-4B</h1><p>Локальная модель Qwen3-4B на вашем ПК. Сообщения никуда не отправляются.</p>' +
         '<div class="hints">' +
         '<button class="hint">Объясни простыми словами, что такое LoRA</button>' +
         '<button class="hint">Напиши функцию на Python для сортировки списка словарей</button>' +
@@ -712,11 +1049,41 @@
     scrollDown(true);
   }
 
+  function renderProjects() {
+    const el = $("project-list");
+    if (!el) return;
+    el.innerHTML = "";
+    const allBtn = document.createElement("div");
+    allBtn.className = "proj-item" + (activeProjectId === null ? " active" : "");
+    allBtn.dataset.pid = "";
+    allBtn.innerHTML = '<span class="p-name">Все чаты</span><span class="p-badge">' + chats.length + '</span>';
+    el.appendChild(allBtn);
+    for (const p of projects) {
+      const d = document.createElement("div");
+      d.className = "proj-item" + (activeProjectId === p.id ? " active" : "");
+      d.dataset.pid = p.id;
+      const fc = (p.files || []).length;
+      d.innerHTML = '<span class="p-name"></span>' + (fc ? '<span class="p-badge" title="Файлов в базе знаний">' + fc + ' ф.</span>' : '') + '<button type="button" class="p-edit" title="Настроить проект">✎</button>';
+      d.querySelector(".p-name").textContent = p.name || "Проект";
+      el.appendChild(d);
+    }
+  }
+
+  async function refreshProjects() {
+    try {
+      const d = await api("/api/projects");
+      projects = d.projects || [];
+    } catch (e) { projects = []; }
+    renderProjects();
+  }
+
   function renderList() {
     const el = $("chat-list");
     el.innerHTML = "";
     const q = ($("chat-search").value || "").trim().toLowerCase();
-    const shown = q ? chats.filter(c => (c.title || "").toLowerCase().includes(q) || (c.search || "").includes(q)) : chats;
+    let list = activeProjectId ? chats.filter(c => c.project_id === activeProjectId) : chats;
+    const shown = q ? list.filter(c => (c.title || "").toLowerCase().includes(q) || (c.search || "").includes(q)) : list;
+    renderProjects();
     if (!chats.length) { el.innerHTML = '<div class="empty-list">Пока нет чатов</div>'; return; }
     if (!shown.length) { el.innerHTML = '<div class="empty-list">Ничего не найдено</div>'; return; }
     for (const c of shown) {
@@ -758,10 +1125,24 @@
       dot.className = "dot " + s.status;
       $("status-text").textContent = s.message || "";
       $("status-text").title = (s.load_seconds ? "Загрузка: " + s.load_seconds + " с. " : "") + (s.vram_used_gb ? "VRAM: " + s.vram_used_gb + " ГБ" : "");
+      lastStatus = s;
       let vt = "";
-      if (s.vram_used_gb != null && s.vram_total_gb != null) vt = "VRAM " + s.vram_used_gb + " / " + s.vram_total_gb + " ГБ";
-      else if (s.gpu) vt = s.gpu;
-      $("vram-text").textContent = vt;
+      const vEl = $("vram-text"), vBar = $("vram-bar"), vFill = $("vram-bar-fill");
+      vEl.className = "vram";
+      vFill.className = "vram-bar-fill";
+      if (s.vram_used_gb != null && s.vram_total_gb != null && s.vram_total_gb > 0) {
+        const pct = s.vram_pct != null ? Math.round(s.vram_pct) : Math.round((s.vram_used_gb / s.vram_total_gb) * 100);
+        vt = "VRAM " + s.vram_used_gb + " / " + s.vram_total_gb + " ГБ (" + pct + "%)";
+        vBar.classList.add("show");
+        vFill.style.width = Math.min(100, Math.max(0, pct)) + "%";
+        if (pct >= 90) { vEl.classList.add("crit"); vFill.classList.add("crit"); }
+        else if (pct >= 80) { vEl.classList.add("warn"); vFill.classList.add("warn"); }
+        checkVramWarning(s, false);
+      } else {
+        if (s.gpu) vt = s.gpu;
+        vBar.classList.remove("show");
+      }
+      vEl.textContent = vt;
       modelReady = s.status === "ready" || s.status === "sleeping";
       modelState = s.status;
       updateModes(s);
@@ -789,8 +1170,38 @@
     input.style.height = Math.min(input.scrollHeight, 220) + "px";
   }
 
+  function isVramHigh(s) {
+    if (!s || s.vram_total_mb == null || s.vram_total_mb <= 0) return false;
+    const pct = s.vram_pct != null ? s.vram_pct : ((s.vram_used_mb || 0) * 100 / s.vram_total_mb);
+    const freeMb = s.vram_free_mb != null ? s.vram_free_mb : (s.vram_total_mb - (s.vram_used_mb || 0));
+    return pct >= 85 || freeMb < 500;
+  }
+
+  function showVramWarnModal(s, pendingOpts) {
+    const pct = s.vram_pct != null ? Math.round(s.vram_pct) : Math.round(((s.vram_used_mb || 0) * 100) / (s.vram_total_mb || 1));
+    const usedGb = s.vram_used_gb != null ? s.vram_used_gb : ((s.vram_used_mb || 0) / 1024).toFixed(2);
+    const totGb = s.vram_total_gb != null ? s.vram_total_gb : ((s.vram_total_mb || 0) / 1024).toFixed(1);
+    const freeMb = s.vram_free_mb != null ? s.vram_free_mb : Math.max(0, (s.vram_total_mb || 0) - (s.vram_used_mb || 0));
+    $("vram-warn-stats").innerHTML = "Занято <strong>" + usedGb + " / " + totGb + " ГБ (" + pct + "%)</strong> · свободно <strong>" + freeMb + " МБ</strong>.";
+    vramPendingSend = pendingOpts || null;
+    $("vram-warn-overlay").classList.add("show");
+  }
+
+  function checkVramWarning(s, fromSend, pendingOpts) {
+    if (!isVramHigh(s)) { vramWarnDismissedAt = 0; return false; }
+    const pct = s.vram_pct != null ? s.vram_pct : 85;
+    if (vramWarnDismissedAt > 0 && pct < 93 && !(fromSend && pct >= 93)) return false;
+    if ($("vram-warn-overlay").classList.contains("show")) return true;
+    showVramWarnModal(s, pendingOpts);
+    return true;
+  }
+  window.__checkVramStatus = (s) => checkVramWarning(s, false);
+
   async function send(opts) {
     opts = opts || {};
+    if (!opts._vramConfirmed && lastStatus && checkVramWarning(lastStatus, true, Object.assign({}, opts, { _vramConfirmed: true }))) {
+      return;
+    }
     const regenerate = !!opts.regenerate;
     const editIndex = (opts.editIndex != null) ? opts.editIndex : null;
     let text = input.value.trim();
@@ -843,7 +1254,7 @@
     try {
       const resp = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: currentId, message: text, regenerate, edit_index: editIndex, attachments: sentAtts.map(a => a.id) })
+        body: JSON.stringify({ chat_id: currentId, message: text, regenerate, edit_index: editIndex, attachments: sentAtts.map(a => a.id), web_search: webSearchOn, project_id: (!currentId && activeProjectId) ? activeProjectId : undefined })
       });
       if (!resp.ok) {
         let msg = "HTTP " + resp.status;
@@ -866,12 +1277,16 @@
             if (ev.type === "start") {
               if (!currentId) { currentId = ev.chat_id; currentChat.id = ev.chat_id; }
               currentChat.title = ev.title; $("chat-title").textContent = ev.title;
+            } else if (ev.type === "status") {
+              aContent.innerHTML = '<span style="color:var(--muted);font-size:13px">' + esc(ev.text || "") + '</span>';
+            } else if (ev.type === "web") {
+              // sources arrive in done
             } else if (ev.type === "token") {
               acc += ev.text; schedule();
             } else if (ev.type === "done") {
               finished = true;
               acc = ev.text != null ? ev.text : acc;
-              currentChat.messages.push({ role: "assistant", content: acc, tokens: ev.tokens, tps: ev.tps, seconds: ev.seconds, stopped: ev.stopped, skills: ev.skills, file_read: ev.file_read });
+              currentChat.messages.push({ role: "assistant", content: acc, tokens: ev.tokens, tps: ev.tps, seconds: ev.seconds, stopped: ev.stopped, skills: ev.skills, file_read: ev.file_read, web_sources: ev.web_sources });
             } else if (ev.type === "error") {
               finished = true;
               if (ev.text) { acc = ev.text; currentChat.messages.push({ role: "assistant", content: acc }); }
@@ -928,6 +1343,12 @@
   messagesEl.addEventListener("click", (e) => {
     const hint = e.target.closest(".hint");
     if (hint) { input.value = hint.textContent; autoGrow(); updateButtons(); input.focus(); return; }
+    const prev = e.target.closest(".preview-btn");
+    if (prev) {
+      const cb = prev.closest(".codeblock");
+      openCodePreview(prev.dataset.lang || cb.dataset.lang || "html", cb.querySelector("code").textContent);
+      return;
+    }
     const copy = e.target.closest(".copy");
     if (copy) {
       const code = copy.closest(".codeblock").querySelector("code").textContent;
@@ -939,7 +1360,11 @@
     if (mini && mini.dataset.act === "qa") { runQuick(mini.dataset.qa); return; }
     if (mini) {
       const msg = mini.closest(".msg");
-      if (mini.dataset.act === "copy-msg") {
+      if (mini.dataset.act === "tts") {
+        const idx = Array.from(messagesEl.querySelectorAll(".msg")).indexOf(msg);
+        const m = currentChat && currentChat.messages[idx];
+        if (m) toggleTts(mini, m.content);
+      } else if (mini.dataset.act === "copy-msg") {
         const idx = Array.from(messagesEl.querySelectorAll(".msg")).indexOf(msg);
         const m = currentChat && currentChat.messages[idx];
         if (m) copyText(m.content).then(() => toast("Скопировано"));
@@ -948,6 +1373,44 @@
       }
     }
   });
+
+  function cleanForTts(md) {
+    return (md || "")
+      .replace(/\x60\x60\x60[\s\S]*?\x60\x60\x60/g, " [фрагмент кода] ")
+      .replace(/\x60([^\x60]+)\x60/g, "$1")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
+      .replace(/[#*_~>|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function stopTts() {
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+    if (currentSpeakingBtn) {
+      currentSpeakingBtn.textContent = "Прослушать";
+      currentSpeakingBtn.classList.remove("speaking");
+      currentSpeakingBtn = null;
+    }
+  }
+
+  function toggleTts(btn, text) {
+    if (!("speechSynthesis" in window)) { toast("Озвучка не поддерживается браузером"); return; }
+    if (currentSpeakingBtn === btn) { stopTts(); return; }
+    stopTts();
+    const clean = cleanForTts(text);
+    if (!clean) return;
+    const u = new SpeechSynthesisUtterance(clean);
+    const voices = window.speechSynthesis.getVoices() || [];
+    const ru = voices.find(v => (v.lang || "").toLowerCase().startsWith("ru"));
+    if (ru) u.voice = ru;
+    u.lang = ru ? ru.lang : "ru-RU";
+    u.onend = () => { if (currentSpeakingBtn === btn) stopTts(); };
+    u.onerror = () => { if (currentSpeakingBtn === btn) stopTts(); };
+    currentSpeakingBtn = btn;
+    btn.textContent = "Стоп";
+    btn.classList.add("speaking");
+    window.speechSynthesis.speak(u);
+  }
 
   // settings
   async function openSettings() {
@@ -962,6 +1425,15 @@
       $("set-topk").value = d.settings.top_k;
       $("set-rep").value = d.settings.repetition_penalty;
       $("set-idle").value = String(d.settings.idle_unload_min || 0);
+      $("set-hw-profile").value = d.settings.hw_profile || "auto";
+      const hw = lastStatus && lastStatus.hardware;
+      if (hw) {
+        const vramTxt = hw.vram_total_mb ? (hw.vram_total_mb / 1024).toFixed(1) + " ГБ VRAM" : "без выделенной VRAM";
+        const pLabel = (hw.profile && hw.profile.label) ? hw.profile.label : "Авто";
+        $("set-hw-info").innerHTML = "<strong>Железо:</strong> " + esc(hw.gpu_name || "CPU") + " (" + vramTxt + ") · RAM " + esc(hw.ram_total_gb || "?") + " ГБ · " + esc(hw.cpu_threads || "?") + " потоков<br><strong>Активный профиль:</strong> " + esc(pLabel);
+      } else {
+        $("set-hw-info").textContent = "Информация о железе загружается...";
+      }
       presets = d.presets || [];
       renderPresets();
       $("settings-overlay").classList.add("show");
@@ -981,12 +1453,13 @@
     $("set-topk").value = defaults.top_k;
     $("set-rep").value = defaults.repetition_penalty;
     $("set-idle").value = String(defaults.idle_unload_min || 0);
+    $("set-hw-profile").value = defaults.hw_profile || "auto";
     renderPresets();
   });
   $("set-save").addEventListener("click", async () => {
     try {
       await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ system_prompt: $("set-system").value, temperature: parseFloat($("set-temp").value), max_new_tokens: parseInt($("set-max").value, 10), top_p: parseFloat($("set-topp").value), top_k: parseInt($("set-topk").value, 10), repetition_penalty: parseFloat($("set-rep").value), idle_unload_min: parseInt($("set-idle").value, 10) }) });
+        body: JSON.stringify({ system_prompt: $("set-system").value, temperature: parseFloat($("set-temp").value), max_new_tokens: parseInt($("set-max").value, 10), top_p: parseFloat($("set-topp").value), top_k: parseInt($("set-topk").value, 10), repetition_penalty: parseFloat($("set-rep").value), idle_unload_min: parseInt($("set-idle").value, 10), hw_profile: $("set-hw-profile").value }) });
       $("settings-overlay").classList.remove("show");
       toast("Настройки сохранены");
     } catch (e) { toast("Не удалось сохранить"); }
@@ -1346,6 +1819,11 @@
     if (m.skills && m.skills.length) {
       h += '<div class="skills-note">Навыки: ' + m.skills.map(sk => '<span class="sk">' + esc(sk.title || sk.name) + (sk.pinned ? " (закреплён)" : " (авто)") + '</span>').join(", ") + "</div>";
     }
+    if (m.web_sources && m.web_sources.length) {
+      h += '<div class="web-sources">' + m.web_sources.map((w, i) =>
+        '<a class="web-src-pill" href="' + esc(w.url) + '" target="_blank" rel="noopener" title="' + esc(w.title) + '">🌐 ' + (i + 1) + '. ' + esc(w.title) + '</a>'
+      ).join("") + '</div>';
+    }
     return h;
   }
   async function openPreview(fid) {
@@ -1445,10 +1923,160 @@
     } catch (e) { toast("Не удалось сохранить навык"); }
   });
 
+
+  // ---------------- web search toggle
+  $("btn-web").addEventListener("click", () => {
+    webSearchOn = !webSearchOn;
+    $("btn-web").classList.toggle("on", webSearchOn);
+    toast(webSearchOn ? "Поиск в сети включён" : "Поиск в сети выключен");
+  });
+
+  // ---------------- code preview modal
+  $("code-preview-close").addEventListener("click", () => {
+    $("code-preview-overlay").classList.remove("show");
+    $("code-preview-frame").srcdoc = "";
+  });
+  $("code-preview-overlay").addEventListener("click", (e) => {
+    if (e.target === $("code-preview-overlay")) {
+      $("code-preview-overlay").classList.remove("show");
+      $("code-preview-frame").srcdoc = "";
+    }
+  });
+
+  // ---------------- VRAM warning modal
+  $("vram-continue").addEventListener("click", () => {
+    vramWarnDismissedAt = (lastStatus && lastStatus.vram_pct) ? lastStatus.vram_pct : 85;
+    $("vram-warn-overlay").classList.remove("show");
+    const pend = vramPendingSend;
+    vramPendingSend = null;
+    if (pend) send(pend);
+  });
+  $("vram-eco").addEventListener("click", async () => {
+    $("vram-warn-overlay").classList.remove("show");
+    vramPendingSend = null;
+    toast("Переключаю модель в экономный режим (GPU+CPU)...");
+    try {
+      const r = await api("/api/model/eco", { method: "POST" });
+      toast(r.message || "Экономный режим включён");
+      vramWarnDismissedAt = 0;
+      pollStatus();
+    } catch (e) { toast(e.message || "Не удалось переключить режим"); }
+  });
+  $("vram-unload").addEventListener("click", async () => {
+    $("vram-warn-overlay").classList.remove("show");
+    vramPendingSend = null;
+    try {
+      const r = await api("/api/vram/clear", { method: "POST" });
+      toast(r.message || "Модель выгружена");
+      vramWarnDismissedAt = 0;
+      pollStatus();
+    } catch (e) { toast(e.message || "Не удалось выгрузить модель"); }
+  });
+
+  // ---------------- projects CRUD
+  function renderProjectFiles() {
+    const el = $("proj-files-list");
+    el.innerHTML = "";
+    if (!editingProjectFiles.length) {
+      el.innerHTML = '<div style="font-size:12px;color:var(--muted)">Файлы базы знаний не добавлены</div>';
+      return;
+    }
+    editingProjectFiles.forEach((f, idx) => {
+      const row = document.createElement("div");
+      row.className = "proj-file-row";
+      row.innerHTML = '<span>' + esc(f.name) + (f.chars ? ' · ' + fmtChars(f.chars) : '') + '</span><button type="button" data-idx="' + idx + '" title="Убрать файл">×</button>';
+      el.appendChild(row);
+    });
+  }
+
+  function openProjectModal(proj) {
+    editingProjectId = proj ? proj.id : null;
+    editingProjectFiles = proj ? (proj.files || []).slice() : [];
+    $("proj-modal-title").textContent = proj ? "Редактировать проект" : "Новый проект";
+    $("proj-name").value = proj ? (proj.name || "") : "";
+    $("proj-instructions").value = proj ? (proj.instructions || "") : "";
+    $("proj-delete").style.display = proj ? "" : "none";
+    renderProjectFiles();
+    $("project-overlay").classList.add("show");
+    $("proj-name").focus();
+  }
+
+  $("btn-new-project").addEventListener("click", () => openProjectModal(null));
+  $("proj-cancel").addEventListener("click", () => $("project-overlay").classList.remove("show"));
+  $("project-overlay").addEventListener("click", (e) => { if (e.target === $("project-overlay")) $("project-overlay").classList.remove("show"); });
+  $("proj-files-list").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-idx]");
+    if (!b) return;
+    editingProjectFiles.splice(Number(b.dataset.idx), 1);
+    renderProjectFiles();
+  });
+  $("proj-add-file").addEventListener("click", () => $("proj-file-input").click());
+  $("proj-file-input").addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    for (const f of files) {
+      try {
+        const ab = await f.arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        const r = await api("/api/parse-file", {
+          method: "POST",
+          body: JSON.stringify({ name: f.name, data: btoa(bin) }),
+        });
+        if (r && r.id) {
+          editingProjectFiles.push({ id: r.id, name: r.name, size: r.size, chars: r.chars, chunks: r.chunks, kind: r.kind });
+          renderProjectFiles();
+        }
+      } catch (err) { toast("Не удалось прочитать файл: " + f.name); }
+    }
+  });
+  $("proj-save").addEventListener("click", async () => {
+    const name = $("proj-name").value.trim();
+    if (!name) { toast("Введите название проекта"); return; }
+    const payload = { name, instructions: $("proj-instructions").value.trim(), files: editingProjectFiles };
+    try {
+      const url = editingProjectId ? "/api/projects/" + encodeURIComponent(editingProjectId) : "/api/projects";
+      const r = await api(url, { method: "POST", body: JSON.stringify(payload) });
+      $("project-overlay").classList.remove("show");
+      await refreshProjects();
+      if (!editingProjectId && r && r.project) {
+        activeProjectId = r.project.id;
+        renderList();
+      }
+      toast(editingProjectId ? "Проект обновлён" : "Проект создан");
+    } catch (e) { toast(e.message || "Не удалось сохранить проект"); }
+  });
+  $("proj-delete").addEventListener("click", async () => {
+    if (!editingProjectId) return;
+    try {
+      await api("/api/projects/" + encodeURIComponent(editingProjectId), { method: "DELETE" });
+      if (activeProjectId === editingProjectId) activeProjectId = null;
+      $("project-overlay").classList.remove("show");
+      await refreshProjects();
+      await refreshList();
+      toast("Проект удалён");
+    } catch (e) { toast("Не удалось удалить проект"); }
+  });
+  $("project-list").addEventListener("click", (e) => {
+    const item = e.target.closest(".proj-item");
+    if (!item) return;
+    const pid = item.dataset.pid || null;
+    if (e.target.closest(".p-edit") && pid) {
+      e.stopPropagation();
+      const proj = projects.find(p => p.id === pid);
+      if (proj) openProjectModal(proj);
+      return;
+    }
+    activeProjectId = pid;
+    renderList();
+  });
+
   // init
   (async function init() {
     await pollStatus();
     try {
+      await refreshProjects();
       await refreshList();
       if (chats.length) await openChat(chats[0].id); else newChat();
     } catch (e) { newChat(); }

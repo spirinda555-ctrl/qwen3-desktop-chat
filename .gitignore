@@ -1,6 +1,10 @@
 models/
 model-src/
+llama-bin/
+_dl_tmp/
 chats.json
+projects.json
+*.backup*.json
 *.log
 __pycache__/
 .venv/
