@@ -1,0 +1,3161 @@
+# -*- coding: utf-8 -*-
+"""Локальное десктопное приложение чата для Qwen3-4B-Instruct-2507.
+
+Только стандартная библиотека + torch / transformers / bitsandbytes.
+Запуск: pythonw.exe qwen_app.py   (или launch_qwen_app.vbs)
+Флаги: --no-browser  — не открывать окно браузера (для тестов)
+       --port N      — другой порт (по умолчанию 7860, либо переменная QWEN_PORT)
+"""
+import os
+
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+import sys
+import json
+import time
+import uuid
+import threading
+import traceback
+import subprocess
+import webbrowser
+import urllib.request
+from datetime import datetime
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from urllib.parse import urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+HERETIC_MODEL_PATH = os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507-heretic")
+
+
+def _is_model_dir(path):
+    return bool(path) and os.path.isdir(path) and os.path.isfile(os.path.join(path, "config.json"))
+
+
+def _models_dir_env():
+    return (os.environ.get("QWEN_MODELS_DIR") or "").strip().strip('"')
+
+
+def clean_model_path():
+    """Чистая Qwen3-4B-Instruct-2507.
+
+    Порядок поиска: QWEN_MODEL_PATH, ./model-src, ./models/Qwen3-4B-Instruct-2507,
+    QWEN_MODELS_DIR/Qwen3-4B-Instruct-2507, сама папка QWEN_MODELS_DIR.
+    Все пути относительные или задаются переменными окружения.
+    """
+    env = (os.environ.get("QWEN_MODEL_PATH") or "").strip().strip('"')
+    candidates = []
+    if env:
+        candidates.append(env)
+    candidates.append(os.path.join(BASE_DIR, "model-src"))
+    candidates.append(os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507"))
+    extra = _models_dir_env()
+    if extra:
+        candidates.append(os.path.join(extra, "Qwen3-4B-Instruct-2507"))
+        candidates.append(extra)
+    for c in candidates:
+        if _is_model_dir(c):
+            return os.path.abspath(c)
+    # Ничего не найдено: возвращаем ожидаемый путь, чтобы сообщение об ошибке было понятным
+    return os.path.abspath(env or candidates[1])
+
+
+def discover_models():
+    """Список локальных моделей: чистая, heretic и другие папки с config.json."""
+    items = []
+    seen = set()
+
+    def add(mid, label, path):
+        key = os.path.normcase(os.path.abspath(path)) if path else mid
+        if key in seen:
+            return
+        seen.add(key)
+        items.append({
+            "id": mid,
+            "label": label,
+            "path": os.path.abspath(path) if path else "",
+            "available": _is_model_dir(path),
+        })
+
+    add("clean", "Qwen3-4B (чистая)", clean_model_path())
+    add("heretic", "Qwen3-4B Heretic", HERETIC_MODEL_PATH)
+    roots = [os.path.join(BASE_DIR, "models")]
+    extra = (os.environ.get("QWEN_MODELS_DIR") or "").strip().strip('"')
+    if extra:
+        roots.append(extra)
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(root, name)
+            if not _is_model_dir(path):
+                continue
+            low = name.lower()
+            if "heretic" in low:
+                add("heretic", "Qwen3-4B Heretic", path)
+            elif low in ("qwen3-4b-instruct-2507", "model-src"):
+                add("clean", "Qwen3-4B (чистая)", path)
+            else:
+                add(name, name, path)
+    return items
+
+
+def model_by_id(mid):
+    for m in discover_models():
+        if m["id"] == mid:
+            return m
+    return None
+
+
+def selected_model_id():
+    mid = store["settings"].get("model_id") or "clean"
+    found = model_by_id(mid)
+    if found and found["available"]:
+        return mid
+    clean = model_by_id("clean")
+    if clean and clean["available"]:
+        return "clean"
+    for m in discover_models():
+        if m["available"]:
+            return m["id"]
+    return "clean"
+
+
+def active_model_info():
+    mid = selected_model_id()
+    found = model_by_id(mid) or {"id": mid, "label": mid, "path": "", "available": False}
+    return {"id": found["id"], "label": found["label"], "path": found["path"], "available": found["available"]}
+
+
+MODEL_PATH = clean_model_path()
+CHATS_FILE = os.path.join(BASE_DIR, "chats.json")
+UI_FILE = os.path.join(BASE_DIR, "qwen_ui.html")
+LOG_FILE = os.path.join(BASE_DIR, "qwen_app.log")
+HOST = "127.0.0.1"
+PORT = 7860
+APP_ID = "qwen3-4b-chat"
+MAX_HISTORY_PAIRS = 12
+
+DEFAULT_SETTINGS = {
+    "system_prompt": (
+        "Ты полезный и прямой ассистент. Отвечай по-русски, если не просят иначе. "
+        "Пиши чётко и по делу, без воды и лишних вступлений."
+    ),
+    "temperature": 0.4,
+    "top_p": 0.85,
+    "top_k": 20,
+    "repetition_penalty": 1.1,
+    "max_new_tokens": 2048,
+    "idle_unload_min": 0,
+    "model_id": "clean",
+}
+
+PRESETS = [
+    {"name": "Универсальный", "prompt": DEFAULT_SETTINGS["system_prompt"]},
+    {"name": "Программист", "prompt": (
+        "Ты опытный программист. Пиши корректный, рабочий код с краткими пояснениями. "
+        "Оформляй код в блоках с указанием языка. Отвечай по-русски, если не просят иначе."
+    )},
+    {"name": "Учёба / конспект", "prompt": (
+        "Ты помощник студента. Объясняй понятно и структурированно: определения, ключевые пункты, "
+        "примеры. Помогай делать конспекты и готовиться к экзаменам. Отвечай по-русски."
+    )},
+    {"name": "Коротко без воды", "prompt": (
+        "Отвечай максимально коротко и по существу, без вступлений, повторов и воды. "
+        "Если можно ответить одним словом или списком — так и отвечай."
+    )},
+]
+
+
+def log(msg):
+    line = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    try:
+        if sys.stdout is not None:
+            print(line, flush=True)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- storage
+store_lock = threading.RLock()
+store = {"chats": [], "settings": dict(DEFAULT_SETTINGS)}
+
+
+def load_store():
+    global store
+    with store_lock:
+        if os.path.exists(CHATS_FILE):
+            try:
+                with open(CHATS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                chats = data.get("chats", []) if isinstance(data, dict) else []
+                settings = dict(DEFAULT_SETTINGS)
+                if isinstance(data, dict) and isinstance(data.get("settings"), dict):
+                    settings.update(data["settings"])
+                    # старые заводские значения (0.7 / 0.8 / 1.05) заменяем на более точные новые;
+                    # значения, которые пользователь менял сам, не трогаем
+                    saved = data["settings"]
+                    if (saved.get("temperature") == 0.7 and saved.get("top_p") == 0.8
+                            and saved.get("repetition_penalty", 1.05) == 1.05):
+                        settings["temperature"] = DEFAULT_SETTINGS["temperature"]
+                        settings["top_p"] = DEFAULT_SETTINGS["top_p"]
+                        settings["repetition_penalty"] = DEFAULT_SETTINGS["repetition_penalty"]
+                store = {"chats": [c for c in chats if isinstance(c, dict) and "id" in c],
+                         "settings": sanitize_settings(settings)}
+            except Exception as e:
+                log(f"Не удалось прочитать chats.json: {e}")
+                try:
+                    os.replace(CHATS_FILE, CHATS_FILE + ".broken")
+                except Exception:
+                    pass
+
+
+def save_store():
+    with store_lock:
+        tmp = CHATS_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(store, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, CHATS_FILE)
+        except Exception as e:
+            log(f"Не удалось сохранить chats.json: {e}")
+
+
+def sanitize_settings(s):
+    out = dict(DEFAULT_SETTINGS)
+    if isinstance(s.get("system_prompt"), str):
+        out["system_prompt"] = s["system_prompt"][:8000]
+    try:
+        t = float(s.get("temperature", out["temperature"]))
+        out["temperature"] = min(2.0, max(0.0, t))
+    except Exception:
+        pass
+    try:
+        m = int(s.get("max_new_tokens", out["max_new_tokens"]))
+        out["max_new_tokens"] = min(4096, max(16, m))
+    except Exception:
+        pass
+    def _num(key, lo, hi, cast=float):
+        try:
+            v = cast(s.get(key, out[key]))
+            out[key] = min(hi, max(lo, v))
+        except Exception:
+            pass
+    _num("top_p", 0.0, 1.0)
+    _num("top_k", 0, 200, int)
+    _num("repetition_penalty", 0.8, 2.0)
+    if out["top_p"] <= 0:
+        out["top_p"] = 1.0
+    try:
+        idle = int(s.get("idle_unload_min", 0) or 0)
+    except Exception:
+        idle = 0
+    out["idle_unload_min"] = idle if idle in (0, 5, 10, 15, 30) else 0
+    mid = s.get("model_id", "clean")
+    out["model_id"] = mid if isinstance(mid, str) and mid.strip() else "clean"
+    out["model_id"] = out["model_id"].strip()[:120]
+    return out
+
+
+def now_iso():
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def find_chat(cid):
+    for c in store["chats"]:
+        if c.get("id") == cid:
+            return c
+    return None
+
+
+def chat_summary(c):
+    text = " ".join(str(m.get("content", "")) for m in c.get("messages", []))
+    return {"id": c["id"], "title": c.get("title") or "Новый чат",
+            "updated": c.get("updated", ""), "count": len(c.get("messages", [])),
+            "search": text[:20000].lower()}
+
+
+def make_title(text):
+    t = " ".join((text or "").split())
+    if not t:
+        return "Новый чат"
+    return t if len(t) <= 48 else t[:47].rstrip() + "…"
+
+
+# ---------------------------------------------------------------- model
+state = {
+    "status": "loading",      # loading | ready | error
+    "message": "Загружаю модель на RTX 4050...",
+    "gpu": "",
+    "load_seconds": None,
+    "vram_used_gb": None,
+    "vram_total_gb": None,
+}
+state_lock = threading.Lock()
+gen_lock = threading.Lock()
+stop_event = threading.Event()
+generating = {"chat_id": None}
+model_lock = threading.RLock()
+last_activity = {"t": time.time()}
+NO_TRAY = False
+
+
+def touch():
+    last_activity["t"] = time.time()
+
+tok = None
+model = None
+torch = None
+
+
+def set_state(**kw):
+    with state_lock:
+        state.update(kw)
+
+
+def load_model():
+    global tok, model, torch
+    t0 = time.perf_counter()
+    try:
+        import torch as _torch
+        torch = _torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+
+        has_cuda = torch.cuda.is_available()
+        use_bf16 = has_cuda and torch.cuda.is_bf16_supported()
+        compute_dtype = torch.bfloat16 if use_bf16 else torch.float16
+        gpu_label = "CPU"
+        if has_cuda:
+            name = torch.cuda.get_device_name(0)
+            total = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+            short = name.replace("NVIDIA GeForce ", "").replace(" Laptop GPU", "")
+            gpu_label = f"{short} ({total:.1f} ГБ)"
+            set_state(gpu=gpu_label, vram_total_gb=round(total, 1),
+                      message=f"Загружаю модель на {short}...")
+        else:
+            set_state(gpu="CPU", message="Видеокарта не найдена, загружаю на CPU...")
+
+        set_state(status="loading")
+        log(f"Загрузка модели: {MODEL_PATH} ({'bf16' if use_bf16 else 'fp16'})")
+        if has_cuda:
+            # TF32 ускоряет оставшиеся fp32-операции (нормировки и т.п.) без заметной потери точности
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            try:
+                torch.set_float32_matmul_precision("high")
+            except Exception:
+                pass
+        tokenizer = AutoTokenizer.from_pretrained(MODEL_PATH, local_files_only=True)
+        # Вся модель на GPU 0: device_map="auto" может выгрузить часть слоёв на CPU и замедлить генерацию
+        kwargs = {"device_map": {"": 0} if has_cuda else None, "local_files_only": True}
+        if has_cuda:
+            kwargs["attn_implementation"] = "sdpa"
+        if has_cuda:
+            kwargs["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_use_double_quant=True,
+                bnb_4bit_compute_dtype=compute_dtype,
+            )
+        else:
+            kwargs["dtype"] = torch.float32
+        try:
+            m = AutoModelForCausalLM.from_pretrained(MODEL_PATH, **kwargs)
+        except (ImportError, ValueError) as e:
+            if "attn_implementation" not in kwargs:
+                raise
+            log(f"sdpa недоступен ({e}), загружаю со стандартным вниманием")
+            kwargs.pop("attn_implementation", None)
+            m = AutoModelForCausalLM.from_pretrained(MODEL_PATH, **kwargs)
+        m.eval()
+        try:
+            m.generation_config.use_cache = True
+        except Exception:
+            pass
+        tok, model = tokenizer, m
+        dt = time.perf_counter() - t0
+        used = None
+        if has_cuda:
+            used = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
+        touch()
+        set_state(status="ready", message=f"Загружена · {gpu_label}",
+                  load_seconds=round(dt, 1), vram_used_gb=used)
+        log(f"Модель готова за {dt:.1f} с, VRAM занято моделью: {used} ГБ")
+    except Exception as e:
+        log("Ошибка загрузки модели:\n" + traceback.format_exc())
+        set_state(status="error", message=f"Ошибка загрузки: {e}")
+
+
+def unload_model():
+    """Выгружает модель и токенайзер из памяти (режим сна)."""
+    global tok, model
+    import gc
+    with model_lock:
+        if gen_lock.locked():
+            return False, "Модель сейчас отвечает"
+        with state_lock:
+            st = state["status"]
+        if st == "loading":
+            return False, "Модель ещё загружается"
+        if st == "sleeping" or model is None:
+            return True, "Модель уже спит"
+        model = None
+        tok = None
+        gc.collect()
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            gc.collect()
+            torch.cuda.empty_cache()
+        gpu = state.get("gpu") or "RTX 4050"
+        set_state(status="sleeping", message=f"Спит · VRAM освобождена", vram_used_gb=0.0)
+        log("Модель выгружена (сон)")
+        return True, "Модель выгружена"
+
+
+def apply_selected_model():
+    """Ставит путь модели по сохранённому выбору."""
+    global MODEL_PATH
+    info = active_model_info()
+    if info["path"]:
+        MODEL_PATH = info["path"]
+    set_state(active_model=info["id"], active_model_label=info["label"])
+    return info
+
+
+def _release_model_memory():
+    global tok, model
+    import gc
+    model = None
+    tok = None
+    gc.collect()
+    if torch is not None and torch.cuda.is_available():
+        try:
+            torch.cuda.synchronize()
+        except Exception:
+            pass
+        torch.cuda.empty_cache()
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+def switch_model(mid):
+    """Переключает модель. Если она загружена — выгружает её из VRAM и загружает выбранную.
+    Если модель спит — только запоминает выбор."""
+    global MODEL_PATH
+    target = model_by_id(mid)
+    if not target or not target["available"]:
+        return False, "Модель не найдена: " + str(mid), 404
+    with model_lock:
+        if gen_lock.locked():
+            return False, "Модель сейчас отвечает", 409
+        with state_lock:
+            st = state["status"]
+        if st == "loading":
+            return False, "Модель ещё загружается", 409
+        current = selected_model_id()
+        if current == mid and os.path.normcase(os.path.abspath(MODEL_PATH)) == os.path.normcase(target["path"]):
+            return True, "Уже выбрана: " + target["label"], 200
+        was_loaded = st == "ready" and model is not None
+        if was_loaded or model is not None:
+            set_state(status="loading", message="Переключаю модель...")
+            _release_model_memory()
+        with store_lock:
+            store["settings"]["model_id"] = mid
+            save_store()
+        MODEL_PATH = target["path"]
+        set_state(active_model=mid, active_model_label=target["label"])
+        log(f"Выбрана модель: {target['label']} ({MODEL_PATH})")
+        if was_loaded:
+            set_state(status="loading", message="Переключаю модель...")
+            load_model()
+            with state_lock:
+                ok = state["status"] == "ready"
+            return ok, ("Загружена: " + target["label"]) if ok else state.get("message", "Ошибка"), 200 if ok else 500
+        if st == "sleeping":
+            set_state(status="sleeping", message="Спит · выбрана " + target["label"], vram_used_gb=0.0)
+        return True, "Выбрана: " + target["label"], 200
+
+
+def ensure_loaded(timeout=240):
+    """Если модель спит — загружает её и ждёт готовности."""
+    with state_lock:
+        st = state["status"]
+    if st == "ready" and model is not None:
+        return True
+    if st in ("sleeping", "error"):
+        with model_lock:
+            with state_lock:
+                st = state["status"]
+            if st in ("sleeping", "error"):
+                set_state(status="loading", message="Загружаю модель на RTX 4050...")
+                threading.Thread(target=load_model, daemon=True).start()
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        with state_lock:
+            st = state["status"]
+        if st == "ready" and model is not None:
+            return True
+        if st == "error":
+            return False
+        time.sleep(0.2)
+    return False
+
+
+def idle_watcher():
+    while True:
+        time.sleep(15)
+        try:
+            mins = int(store["settings"].get("idle_unload_min", 0) or 0)
+            if mins <= 0:
+                continue
+            with state_lock:
+                st = state["status"]
+            if st != "ready" or gen_lock.locked():
+                continue
+            if time.time() - last_activity["t"] >= mins * 60:
+                log(f"Простой {mins} мин — автовыгрузка модели")
+                unload_model()
+        except Exception:
+            log("Ошибка автовыгрузки:\n" + traceback.format_exc())
+
+
+def extract_pdf_text(data):
+    """Извлекает текст из PDF доступной библиотекой, иначе простым разбором потоков."""
+    import io
+    for modname in ("pypdf", "PyPDF2"):
+        try:
+            mod = __import__(modname)
+            reader = mod.PdfReader(io.BytesIO(data))
+            t = "\n\n".join((pg.extract_text() or "") for pg in reader.pages).strip()
+            if t:
+                return t, modname
+        except ImportError:
+            continue
+        except Exception as e:
+            log(f"{modname} не смог прочитать PDF: {e}")
+            break
+    try:
+        import fitz
+        doc = fitz.open(stream=data, filetype="pdf")
+        t = "\n\n".join(pg.get_text() for pg in doc).strip()
+        if t:
+            return t, "fitz"
+    except ImportError:
+        pass
+    except Exception as e:
+        log(f"fitz не смог прочитать PDF: {e}")
+    # запасной разбор без библиотек: распаковка потоков и текстовые операторы
+    import re, zlib
+    out = []
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+        raw = m.group(1)
+        try:
+            dec = zlib.decompress(raw)
+        except Exception:
+            try:
+                dec = zlib.decompressobj().decompress(raw)
+            except Exception:
+                dec = raw  # поток без сжатия
+        if b"BT" not in dec:
+            continue
+        for tm in re.finditer(rb"\((?:\\.|[^\\)])*\)\s*(?:Tj|')|\[(.*?)\]\s*TJ", dec, re.S):
+            if tm.group(1) is not None:
+                parts = re.findall(rb"\((?:\\.|[^\\)])*\)", tm.group(1))
+            else:
+                parts = [tm.group(0)[:tm.group(0).rfind(b")") + 1]]
+            buf = b""
+            for pstr in parts:
+                buf += pstr[1:-1]
+            txt = re.sub(rb"\\([()\\])", rb"\1", buf)
+            try:
+                out.append(txt.decode("utf-8"))
+            except UnicodeDecodeError:
+                out.append(txt.decode("cp1251", "replace"))
+        out.append("\n")
+    text = "".join(out).strip()
+    # если шрифты с собственной кодировкой — текст будет мусором
+    printable = sum(1 for ch in text if ch.isalnum() or ch.isspace())
+    if not text or printable < 0.6 * len(text):
+        return "", "none"
+    return text, "builtin"
+
+
+# ---------------------------------------------------------------- universal file parser
+MAX_UPLOAD_BYTES = 60 * 1024 * 1024
+MAX_EXTRACT_CHARS = 60000
+ARCHIVE_MAX_TOTAL = 200 * 1024 * 1024
+ARCHIVE_MAX_MEMBER = 20 * 1024 * 1024
+ARCHIVE_MAX_FILES = 500
+
+
+def human_size(n):
+    n = float(n or 0)
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if n < 1024 or unit == "ГБ":
+            return (str(int(n)) if unit == "Б" else "{:.1f}".format(n)) + " " + unit
+        n /= 1024
+    return str(n)
+
+
+def decode_text_bytes(data):
+    """Определяет кодировку текстовых данных: UTF-8 (с BOM и без), UTF-16, cp1251."""
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", "replace"), "utf-8-sig"
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", "replace"), "utf-16"
+    if data.startswith(b"\xfe\xff"):
+        return data[2:].decode("utf-16-be", "replace"), "utf-16"
+    sample = data[:4096]
+    if sample and sample.count(b"\x00") > len(sample) // 4:
+        even_nulls = sample[0::2].count(0)
+        odd_nulls = sample[1::2].count(0)
+        enc = "utf-16-be" if even_nulls > odd_nulls else "utf-16-le"
+        return data.decode(enc, "replace"), "utf-16"
+    try:
+        return data.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        return data.decode("cp1251"), "cp1251"
+    except UnicodeDecodeError:
+        return data.decode("cp1251", "replace"), "cp1251"
+
+
+def _xml_local(tag):
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _zip_read(z, name, limit=ARCHIVE_MAX_MEMBER):
+    info = z.getinfo(name)
+    if info.file_size > limit:
+        raise ValueError("элемент архива слишком большой")
+    return z.read(name)
+
+
+def _docx_text(data):
+    import zipfile, io
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    names = z.namelist()
+
+    def para_text(p):
+        parts = []
+        for node in p.iter():
+            t = _xml_local(node.tag)
+            if t == "t" and node.text:
+                parts.append(node.text)
+            elif t == "tab":
+                parts.append("\t")
+            elif t in ("br", "cr"):
+                parts.append("\n")
+        return "".join(parts)
+
+    def body_lines(body):
+        lines = []
+        for child in body:
+            tag = _xml_local(child.tag)
+            if tag == "p":
+                txt = para_text(child)
+                style = ""
+                for st in child.iter():
+                    if _xml_local(st.tag) == "pStyle":
+                        style = " ".join(v for k, v in st.attrib.items() if _xml_local(k) == "val")
+                        break
+                if txt.strip() and style and ("Heading" in style or "heading" in style or "Заголовок" in style or style == "Title"):
+                    level = "".join(ch for ch in style if ch.isdigit()) or "1"
+                    txt = "#" * min(int(level), 6) + " " + txt
+                lines.append(txt)
+            elif tag == "tbl":
+                for row in child:
+                    if _xml_local(row.tag) != "tr":
+                        continue
+                    cells = []
+                    for cell in row:
+                        if _xml_local(cell.tag) != "tc":
+                            continue
+                        cells.append(" ".join(para_text(p).strip() for p in cell.iter() if _xml_local(p.tag) == "p").strip().replace("|", "\\|"))
+                    lines.append("| " + " | ".join(cells) + " |")
+                lines.append("")
+            elif tag == "sdt":
+                for p in child.iter():
+                    if _xml_local(p.tag) == "p":
+                        lines.append(para_text(p))
+        return lines
+
+    out = []
+    root = ET.fromstring(_zip_read(z, "word/document.xml", 80 * 1024 * 1024))
+    body = next((c for c in root if _xml_local(c.tag) == "body"), root)
+    out.extend(body_lines(body))
+    for extra, title in (("word/footnotes.xml", "Сноски"), ("word/endnotes.xml", "Концевые сноски")):
+        if extra in names:
+            try:
+                r = ET.fromstring(_zip_read(z, extra))
+                lines = [para_text(p).strip() for p in r.iter() if _xml_local(p.tag) == "p"]
+                lines = [x for x in lines if x and x not in ("", )]
+                if lines:
+                    out.append("")
+                    out.append(title + ":")
+                    out.extend(lines)
+            except Exception:
+                pass
+    for n in sorted(names):
+        if n.startswith("word/header") or n.startswith("word/footer"):
+            try:
+                r = ET.fromstring(_zip_read(z, n))
+                lines = [para_text(p).strip() for p in r.iter() if _xml_local(p.tag) == "p"]
+                lines = [x for x in lines if x]
+                if lines:
+                    label = "Колонтитул (верхний)" if "header" in n else "Колонтитул (нижний)"
+                    out.append("")
+                    out.append(label + ": " + " / ".join(lines))
+            except Exception:
+                pass
+    return "\n".join(out).strip(), "docx"
+
+
+def _col_index(ref):
+    letters = "".join(ch for ch in ref if ch.isalpha())
+    n = 0
+    for ch in letters:
+        n = n * 26 + (ord(ch.upper()) - 64)
+    return max(n - 1, 0)
+
+
+def _xlsx_text(data):
+    import zipfile, io
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    names = set(z.namelist())
+    shared = []
+    if "xl/sharedStrings.xml" in names:
+        root = ET.fromstring(_zip_read(z, "xl/sharedStrings.xml", 80 * 1024 * 1024))
+        for si in root:
+            if _xml_local(si.tag) != "si":
+                continue
+            shared.append("".join(t.text or "" for t in si.iter() if _xml_local(t.tag) == "t"))
+    sheets = []
+    rels = {}
+    if "xl/_rels/workbook.xml.rels" in names:
+        rr = ET.fromstring(_zip_read(z, "xl/_rels/workbook.xml.rels"))
+        for rel in rr:
+            target = rel.attrib.get("Target", "")
+            if target.startswith("/"):
+                target = target[1:]
+            elif not target.startswith("xl/"):
+                target = "xl/" + target
+            rels[rel.attrib.get("Id")] = target
+    if "xl/workbook.xml" in names:
+        wb = ET.fromstring(_zip_read(z, "xl/workbook.xml"))
+        for sh in wb.iter():
+            if _xml_local(sh.tag) != "sheet":
+                continue
+            rid = None
+            for k, v in sh.attrib.items():
+                if _xml_local(k) == "id":
+                    rid = v
+            sheets.append((sh.attrib.get("name", "Лист"), rels.get(rid)))
+    if not sheets:
+        sheets = [(n, n) for n in sorted(names) if n.startswith("xl/worksheets/") and n.endswith(".xml")]
+    out = []
+    for title, path in sheets:
+        if not path or path not in names:
+            continue
+        root = ET.fromstring(_zip_read(z, path, 80 * 1024 * 1024))
+        rows = []
+        for row in root.iter():
+            if _xml_local(row.tag) != "row":
+                continue
+            cells = {}
+            pos = 0
+            for c in row:
+                if _xml_local(c.tag) != "c":
+                    continue
+                idx = _col_index(c.attrib.get("r", "")) if c.attrib.get("r") else pos
+                pos = idx + 1
+                ctype = c.attrib.get("t", "")
+                val = ""
+                if ctype == "inlineStr":
+                    val = "".join(t.text or "" for t in c.iter() if _xml_local(t.tag) == "t")
+                else:
+                    v = next((x for x in c if _xml_local(x.tag) == "v"), None)
+                    if v is not None and v.text is not None:
+                        val = v.text
+                        if ctype == "s":
+                            try:
+                                val = shared[int(val)]
+                            except Exception:
+                                pass
+                        elif ctype == "b":
+                            val = "ИСТИНА" if val == "1" else "ЛОЖЬ"
+                cells[idx] = val.replace("\n", " ").replace("|", "\\|")
+            if cells:
+                width = max(cells) + 1
+                rows.append([cells.get(i, "") for i in range(width)])
+            if len(rows) >= 5000:
+                rows.append(["… лист обрезан после 5000 строк"])
+                break
+        out.append("## Лист: " + title)
+        if rows:
+            width = max(len(r) for r in rows)
+            rows = [r + [""] * (width - len(r)) for r in rows]
+            out.append("| " + " | ".join(rows[0]) + " |")
+            out.append("| " + " | ".join(["---"] * width) + " |")
+            for r in rows[1:]:
+                out.append("| " + " | ".join(r) + " |")
+        else:
+            out.append("(пустой лист)")
+        out.append("")
+    return "\n".join(out).strip(), "xlsx"
+
+
+def _pptx_text(data):
+    import zipfile, io, re
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    names = z.namelist()
+
+    def num(n):
+        m = re.search(r"(\d+)\.xml$", n)
+        return int(m.group(1)) if m else 0
+
+    slides = sorted([n for n in names if re.match(r"ppt/slides/slide\d+\.xml$", n)], key=num)
+
+    def slide_content(root):
+        table_paras = set()
+        tables = []
+        for el in root.iter():
+            if _xml_local(el.tag) == "tbl":
+                for p in el.iter():
+                    table_paras.add(id(p))
+                for row in el:
+                    if _xml_local(row.tag) != "tr":
+                        continue
+                    cells = []
+                    for cell in row:
+                        if _xml_local(cell.tag) == "tc":
+                            cells.append(" ".join((t.text or "") for t in cell.iter() if _xml_local(t.tag) == "t").strip())
+                    tables.append("| " + " | ".join(cells) + " |")
+        paras = []
+        for p in root.iter():
+            if _xml_local(p.tag) == "p" and id(p) not in table_paras:
+                txt = "".join((t.text or "") for t in p.iter() if _xml_local(t.tag) == "t").strip()
+                if txt:
+                    paras.append(txt)
+        return paras, tables
+
+    out = []
+    for i, s in enumerate(slides, 1):
+        root = ET.fromstring(_zip_read(z, s))
+        paras, tables = slide_content(root)
+        out.append("## Слайд " + str(num(s) or i))
+        out.extend(paras)
+        out.extend(tables)
+        rel = "ppt/slides/_rels/" + s.rsplit("/", 1)[-1] + ".rels"
+        if rel in names:
+            try:
+                rr = ET.fromstring(_zip_read(z, rel))
+                for r in rr:
+                    tgt = r.attrib.get("Target", "")
+                    if "notesSlide" in tgt:
+                        npath = "ppt/notesSlides/" + tgt.rsplit("/", 1)[-1]
+                        if npath in names:
+                            nr = ET.fromstring(_zip_read(z, npath))
+                            notes = []
+                            for sp in nr.iter():
+                                if _xml_local(sp.tag) != "sp":
+                                    continue
+                                is_body = any(_xml_local(ph.tag) == "ph" and ph.attrib.get("type") == "body" for ph in sp.iter())
+                                if is_body:
+                                    for p in sp.iter():
+                                        if _xml_local(p.tag) == "p":
+                                            t = "".join((x.text or "") for x in p.iter() if _xml_local(x.tag) == "t").strip()
+                                            if t and not t.isdigit():
+                                                notes.append(t)
+                            if notes:
+                                out.append("Заметки докладчика: " + " ".join(notes))
+            except Exception:
+                pass
+        out.append("")
+    return "\n".join(out).strip(), "pptx"
+
+
+def _odf_text(data, kind):
+    import zipfile, io
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    root = ET.fromstring(_zip_read(z, "content.xml", 80 * 1024 * 1024))
+    out = []
+
+    def text_of(el):
+        parts = []
+        if el.text:
+            parts.append(el.text)
+        for ch in el:
+            t = _xml_local(ch.tag)
+            if t == "s":
+                cnt = 1
+                for k, v in ch.attrib.items():
+                    if _xml_local(k) == "c":
+                        cnt = int(v)
+                parts.append(" " * cnt)
+            elif t == "tab":
+                parts.append("\t")
+            elif t == "line-break":
+                parts.append("\n")
+            else:
+                parts.append(text_of(ch))
+            if ch.tail:
+                parts.append(ch.tail)
+        return "".join(parts)
+
+    def cell_text(cell):
+        return " ".join(text_of(p).strip() for p in cell.iter() if _xml_local(p.tag) in ("p", "h")).strip()
+
+    if kind == "ods":
+        for table in root.iter():
+            if _xml_local(table.tag) != "table":
+                continue
+            name = next((v for k, v in table.attrib.items() if _xml_local(k) == "name"), "Лист")
+            out.append("## Лист: " + name)
+            count = 0
+            for row in table:
+                if _xml_local(row.tag) != "table-row":
+                    continue
+                cells = []
+                for cell in row:
+                    if _xml_local(cell.tag) not in ("table-cell", "covered-table-cell"):
+                        continue
+                    crep = 1
+                    for k, v in cell.attrib.items():
+                        if _xml_local(k) == "number-columns-repeated":
+                            crep = int(v)
+                    cells.extend([cell_text(cell)] * min(crep, 50))
+                while cells and not cells[-1]:
+                    cells.pop()
+                if not cells:
+                    continue
+                out.append("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
+                count += 1
+                if count > 5000:
+                    out.append("… лист обрезан")
+                    break
+            out.append("")
+        return "\n".join(out).strip(), kind
+
+    table_ps = set()
+    for tbl in root.iter():
+        if _xml_local(tbl.tag) == "table":
+            for p in tbl.iter():
+                table_ps.add(id(p))
+    slide_no = 0
+    for el in root.iter():
+        t = _xml_local(el.tag)
+        if kind == "odp" and t == "page":
+            slide_no += 1
+            out.append("## Слайд " + str(slide_no))
+        if t in ("h", "p") and id(el) not in table_ps:
+            txt = text_of(el)
+            if t == "h" and txt.strip():
+                lvl = 1
+                for k, v in el.attrib.items():
+                    if _xml_local(k) == "outline-level":
+                        lvl = int(v)
+                txt = "#" * min(lvl, 6) + " " + txt
+            out.append(txt)
+        elif t == "table":
+            for row in el:
+                if _xml_local(row.tag) == "table-row":
+                    cells = [cell_text(c) for c in row if _xml_local(c.tag) == "table-cell"]
+                    out.append("| " + " | ".join(cells) + " |")
+    return "\n".join(out).strip(), kind
+
+
+def html_to_text(raw):
+    import re, html as htmlmod
+    raw = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", raw)
+    raw = re.sub(r"(?i)<br\s*/?>", "\n", raw)
+    raw = re.sub(r"(?i)</(p|div|h[1-6]|li|tr|table|section|article|header|footer|blockquote|pre)>", "\n", raw)
+    raw = re.sub(r"(?i)</t[dh]>", " | ", raw)
+    raw = re.sub(r"<[^>]+>", "", raw)
+    raw = htmlmod.unescape(raw)
+    raw = re.sub(r"[ \t]+\n", "\n", raw)
+    raw = re.sub(r"\n{3,}", "\n\n", raw)
+    return raw.strip()
+
+
+def _epub_text(data):
+    import zipfile, io
+    import xml.etree.ElementTree as ET
+    z = zipfile.ZipFile(io.BytesIO(data))
+    names = z.namelist()
+    order = []
+    try:
+        container = ET.fromstring(_zip_read(z, "META-INF/container.xml"))
+        opf = next(v for el in container.iter() for k, v in el.attrib.items() if _xml_local(k) == "full-path")
+        base = opf.rsplit("/", 1)[0] + "/" if "/" in opf else ""
+        pkg = ET.fromstring(_zip_read(z, opf))
+        manifest = {}
+        spine = []
+        for el in pkg.iter():
+            t = _xml_local(el.tag)
+            if t == "item":
+                manifest[el.attrib.get("id")] = el.attrib.get("href")
+            elif t == "itemref":
+                spine.append(el.attrib.get("idref"))
+        for sid in spine:
+            href = manifest.get(sid)
+            if href:
+                order.append(base + href.split("#")[0])
+    except Exception:
+        order = []
+    if not order:
+        order = sorted(n for n in names if n.lower().endswith((".xhtml", ".html", ".htm")))
+    out = []
+    for n in order:
+        if n in names:
+            raw, _ = decode_text_bytes(_zip_read(z, n))
+            out.append(html_to_text(raw))
+    return "\n\n".join(x for x in out if x.strip()).strip(), "epub"
+
+
+def _fb2_text(data):
+    import zipfile, io, re
+    import xml.etree.ElementTree as ET
+    if data[:2] == b"PK":
+        z = zipfile.ZipFile(io.BytesIO(data))
+        inner = next((n for n in z.namelist() if n.lower().endswith(".fb2")), None)
+        if inner:
+            data = _zip_read(z, inner, 80 * 1024 * 1024)
+    head = data[:300].decode("ascii", "ignore").lower()
+    if "windows-1251" in head or "cp1251" in head:
+        text = data.decode("cp1251", "replace")
+    else:
+        text, _ = decode_text_bytes(data)
+    text = text.lstrip("\ufeff")
+    text = re.sub(r"<\?xml[^>]*\?>", "", text, count=1)
+    root = ET.fromstring(text.encode("utf-8"))
+    out = []
+    for body in root.iter():
+        if _xml_local(body.tag) != "body":
+            continue
+        for el in body.iter():
+            t = _xml_local(el.tag)
+            if t in ("p", "v", "subtitle", "text-author"):
+                s = "".join(el.itertext()).strip()
+                if s:
+                    out.append(s)
+    return "\n".join(out).strip(), "fb2"
+
+
+def _rtf_text(data):
+    import re
+    text = data.decode("latin-1")
+    # убираем служебные группы: таблицы шрифтов, цветов, стилей, списков
+    skip_heads = ("\\fonttbl", "\\colortbl", "\\stylesheet", "\\info", "\\listtable",
+                  "\\listoverridetable", "\\rsidtbl", "\\generator", "\\*", "\\pict", "\\themedata", "\\colorschememapping")
+    out_chars = []
+    i = 0
+    depth_skip = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "{" and depth_skip == 0:
+            j = i + 1
+            head = text[j:j + 24]
+            if any(head.startswith(h) for h in skip_heads):
+                depth_skip = 1
+                i += 1
+                continue
+        if depth_skip:
+            if ch == chr(92) and i + 1 < len(text):
+                i += 2
+                continue
+            if ch == "{":
+                depth_skip += 1
+            elif ch == "}":
+                depth_skip -= 1
+            i += 1
+            continue
+        out_chars.append(ch)
+        i += 1
+    text = "".join(out_chars)
+
+    def uni(m):
+        n = int(m.group(1))
+        if n < 0:
+            n += 65536
+        return chr(n)
+    text = re.sub(r"\\u(-?\d+)(?:\\'[0-9a-fA-F]{2}|[^\\{}\s])?", uni, text)
+
+    def hexch(m):
+        b = bytes([int(m.group(1), 16)])
+        try:
+            return b.decode("cp1251")
+        except Exception:
+            return b.decode("latin-1")
+    text = re.sub(r"\\'([0-9a-fA-F]{2})", hexch, text)
+    for _ in range(3):
+        text = re.sub(r"\{\\\*[^{}]*\}", "", text)
+    text = re.sub(r"\\par[d]?\b", "\n", text)
+    text = re.sub(r"\\line\b", "\n", text)
+    text = re.sub(r"\\tab\b", "\t", text)
+    text = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", text)
+    text = text.replace("\\{", "{").replace("\\}", "}").replace("\\\\", "\\")
+    text = text.replace("{", "").replace("}", "")
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip(), "rtf"
+
+
+def _cfb_streams(data):
+    """Минимальный разбор OLE Compound File: возвращает {имя потока: bytes}."""
+    import struct
+    if not data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        raise ValueError("not ole")
+    sector_shift = struct.unpack_from("<H", data, 30)[0]
+    mini_shift = struct.unpack_from("<H", data, 32)[0]
+    sector_size = 1 << sector_shift
+    mini_size = 1 << mini_shift
+    num_fat = struct.unpack_from("<I", data, 44)[0]
+    first_dir = struct.unpack_from("<I", data, 48)[0]
+    mini_cutoff = struct.unpack_from("<I", data, 56)[0]
+    first_minifat = struct.unpack_from("<I", data, 60)[0]
+    num_minifat = struct.unpack_from("<I", data, 64)[0]
+    first_difat = struct.unpack_from("<I", data, 68)[0]
+    num_difat = struct.unpack_from("<I", data, 72)[0]
+    ENDOFCHAIN = 0xFFFFFFFE
+    FREESECT = 0xFFFFFFFF
+
+    def sector(n):
+        off = 512 + n * sector_size
+        return data[off:off + sector_size]
+
+    difat = list(struct.unpack_from("<109I", data, 76))
+    difat = [x for x in difat if x != FREESECT]
+    sec = first_difat
+    seen = set()
+    per = sector_size // 4 - 1
+    while sec not in (ENDOFCHAIN, FREESECT) and sec not in seen and len(seen) < num_difat + 2:
+        seen.add(sec)
+        vals = struct.unpack_from("<%dI" % (sector_size // 4), sector(sec), 0)
+        difat.extend(x for x in vals[:per] if x != FREESECT)
+        sec = vals[per]
+    fat = []
+    for fs in difat[:num_fat] if num_fat else difat:
+        blob = sector(fs)
+        if len(blob) < sector_size:
+            break
+        fat.extend(struct.unpack_from("<%dI" % (sector_size // 4), blob, 0))
+
+    def chain(start, table):
+        out = []
+        cur = start
+        guard = set()
+        while cur not in (ENDOFCHAIN, FREESECT) and cur < len(table) and cur not in guard:
+            guard.add(cur)
+            out.append(cur)
+            cur = table[cur]
+        return out
+
+    dir_data = b"".join(sector(n) for n in chain(first_dir, fat))
+    entries = []
+    for off in range(0, len(dir_data) - 127, 128):
+        nlen = struct.unpack_from("<H", dir_data, off + 64)[0]
+        typ = dir_data[off + 66]
+        if typ not in (1, 2, 5) or nlen < 2:
+            continue
+        name = dir_data[off:off + nlen - 2].decode("utf-16-le", "ignore")
+        start = struct.unpack_from("<I", dir_data, off + 116)[0]
+        size = struct.unpack_from("<Q", dir_data, off + 120)[0]
+        if sector_size == 512:
+            size = size & 0xFFFFFFFF
+        entries.append((name, typ, start, size))
+
+    minifat = []
+    if num_minifat and first_minifat not in (ENDOFCHAIN, FREESECT):
+        blob = b"".join(sector(n) for n in chain(first_minifat, fat))
+        minifat = list(struct.unpack_from("<%dI" % (len(blob) // 4), blob, 0))
+    root = next((e for e in entries if e[1] == 5), None)
+    ministream = b""
+    if root:
+        ministream = b"".join(sector(n) for n in chain(root[2], fat))[:root[3]]
+
+    streams = {}
+    for name, typ, start, size in entries:
+        if typ != 2:
+            continue
+        if size < mini_cutoff:
+            parts = []
+            for n in chain(start, minifat):
+                parts.append(ministream[n * mini_size:(n + 1) * mini_size])
+            blob = b"".join(parts)
+        else:
+            blob = b"".join(sector(n) for n in chain(start, fat))
+        streams[name] = blob[:size]
+    return streams
+
+
+def _doc_piece_text(streams):
+    import struct
+    wd = streams.get("WordDocument")
+    if not wd or len(wd) < 0x1AA:
+        return None
+    flags = struct.unpack_from("<H", wd, 0x0A)[0]
+    table_name = "1Table" if flags & 0x0200 else "0Table"
+    table = streams.get(table_name) or streams.get("1Table") or streams.get("0Table")
+    if not table:
+        return None
+    fc_clx, lcb_clx = struct.unpack_from("<II", wd, 0x01A2)
+    clx = table[fc_clx:fc_clx + lcb_clx]
+    pos = 0
+    while pos < len(clx) and clx[pos] == 0x01:
+        cb = struct.unpack_from("<H", clx, pos + 1)[0]
+        pos += 3 + cb
+    if pos >= len(clx) or clx[pos] != 0x02:
+        return None
+    lcb = struct.unpack_from("<I", clx, pos + 1)[0]
+    plc = clx[pos + 5:pos + 5 + lcb]
+    n = (len(plc) - 4) // 12
+    if n <= 0:
+        return None
+    cps = struct.unpack_from("<%dI" % (n + 1), plc, 0)
+    out = []
+    for i in range(n):
+        pcd_off = 4 * (n + 1) + i * 8
+        fc = struct.unpack_from("<I", plc, pcd_off + 2)[0]
+        count = cps[i + 1] - cps[i]
+        if count <= 0 or count > 10_000_000:
+            continue
+        if fc & 0x40000000:
+            start = (fc & 0x3FFFFFFF) // 2
+            raw = wd[start:start + count]
+            out.append(raw.decode("cp1252", "replace"))
+        else:
+            start = fc & 0x3FFFFFFF
+            raw = wd[start:start + count * 2]
+            out.append(raw.decode("utf-16-le", "replace"))
+    text = "".join(out)
+    text = text.replace("\r", "\n").replace("\x07", "\t").replace("\x0b", "\n").replace("\x0c", "\n")
+    text = "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
+    return text.strip()
+
+
+def _biff_string(buf, pos, cch=None, continued=None):
+    """Читает XLUnicodeString. Возвращает (строка, новая позиция)."""
+    import struct
+    if cch is None:
+        cch = struct.unpack_from("<H", buf, pos)[0]
+        pos += 2
+    flags = buf[pos]
+    pos += 1
+    rich = 0
+    ext = 0
+    if flags & 0x08:
+        rich = struct.unpack_from("<H", buf, pos)[0]
+        pos += 2
+    if flags & 0x04:
+        ext = struct.unpack_from("<I", buf, pos)[0]
+        pos += 4
+    wide = bool(flags & 0x01)
+    chars = []
+    left = cch
+    while left > 0:
+        if pos >= len(buf):
+            break
+        if wide:
+            take = min(left, (len(buf) - pos) // 2)
+            chars.append(buf[pos:pos + take * 2].decode("utf-16-le", "replace"))
+            pos += take * 2
+        else:
+            take = min(left, len(buf) - pos)
+            chars.append(buf[pos:pos + take].decode("latin-1"))
+            pos += take
+        left -= take
+        if left > 0:
+            break
+    pos += rich * 4 + ext
+    return "".join(chars), pos
+
+
+def _xls_text(streams):
+    import struct
+    wb = streams.get("Workbook") or streams.get("Book")
+    if not wb:
+        return None
+    records = []
+    pos = 0
+    while pos + 4 <= len(wb):
+        rtype, rlen = struct.unpack_from("<HH", wb, pos)
+        records.append((rtype, wb[pos + 4:pos + 4 + rlen]))
+        pos += 4 + rlen
+    sheets = []
+    sst = []
+    cells = {}  # sheet index -> list of (row, col, value)
+    sheet_names = []
+    current = -1
+    i = 0
+    bof_seen = 0
+    while i < len(records):
+        rtype, body = records[i]
+        if rtype == 0x0085 and len(body) >= 8:
+            cch = body[6]
+            flags = body[7]
+            raw = body[8:]
+            name = raw[:cch * 2].decode("utf-16-le", "replace") if flags & 1 else raw[:cch].decode("latin-1")
+            sheet_names.append(name)
+        elif rtype == 0x00FC:
+            blob = body
+            j = i + 1
+            conts = []
+            while j < len(records) and records[j][0] == 0x003C:
+                conts.append(records[j][1])
+                j += 1
+            sst = _parse_sst(blob, conts)
+            i = j - 1
+        elif rtype == 0x0809:
+            if len(body) >= 4 and struct.unpack_from("<H", body, 2)[0] == 0x0010:
+                current += 1
+                cells.setdefault(current, [])
+        elif current >= 0 and rtype == 0x00FD and len(body) >= 10:
+            row, col = struct.unpack_from("<HH", body, 0)
+            idx = struct.unpack_from("<I", body, 6)[0]
+            val = sst[idx] if idx < len(sst) else ""
+            cells[current].append((row, col, val))
+        elif current >= 0 and rtype == 0x0204 and len(body) >= 8:
+            row, col = struct.unpack_from("<HH", body, 0)
+            try:
+                val, _ = _biff_string(body, 6)
+            except Exception:
+                val = ""
+            cells[current].append((row, col, val))
+        elif current >= 0 and rtype == 0x0203 and len(body) >= 14:
+            row, col = struct.unpack_from("<HH", body, 0)
+            num = struct.unpack_from("<d", body, 6)[0]
+            cells[current].append((row, col, _fmt_num(num)))
+        elif current >= 0 and rtype == 0x027E and len(body) >= 10:
+            row, col = struct.unpack_from("<HH", body, 0)
+            cells[current].append((row, col, _fmt_num(_rk(struct.unpack_from("<I", body, 6)[0]))))
+        elif current >= 0 and rtype == 0x00BD and len(body) >= 6:
+            row, col_first = struct.unpack_from("<HH", body, 0)
+            col_last = struct.unpack_from("<H", body, len(body) - 2)[0]
+            p = 4
+            for col in range(col_first, col_last + 1):
+                if p + 6 > len(body) - 2:
+                    break
+                rk = struct.unpack_from("<I", body, p + 2)[0]
+                cells[current].append((row, col, _fmt_num(_rk(rk))))
+                p += 6
+        elif current >= 0 and rtype == 0x0006 and len(body) >= 14:
+            row, col = struct.unpack_from("<HH", body, 0)
+            # formula cached result
+            if body[12:14] == b"\xff\xff":
+                pass
+            else:
+                num = struct.unpack_from("<d", body, 6)[0]
+                cells[current].append((row, col, _fmt_num(num)))
+        i += 1
+    if not cells:
+        return None
+    out = []
+    for si in sorted(cells):
+        name = sheet_names[si] if si < len(sheet_names) else "Лист " + str(si + 1)
+        out.append("### Лист: " + name)
+        rows = {}
+        for row, col, val in cells[si]:
+            rows.setdefault(row, {})[col] = val
+        for row in sorted(rows):
+            cols = rows[row]
+            width = max(cols) + 1
+            out.append("\t".join(str(cols.get(c, "")) for c in range(width)).rstrip())
+    return "\n".join(out).strip()
+
+
+def _fmt_num(num):
+    if num == int(num) and abs(num) < 1e15:
+        return str(int(num))
+    return ("%.10g" % num)
+
+
+def _rk(v):
+    import struct
+    if v & 0x02:
+        num = float(v >> 2 if v < 0x80000000 else (v >> 2) - (1 << 30))
+        if v & 0x80000000:
+            num = float((v >> 2) - (1 << 30))
+        else:
+            num = float(v >> 2)
+    else:
+        num = struct.unpack("<d", struct.pack("<II", 0, v & 0xFFFFFFFC))[0]
+    if v & 0x01:
+        num /= 100.0
+    return num
+
+
+def _parse_sst(blob, conts):
+    import struct
+    if len(blob) < 8:
+        return []
+    unique = struct.unpack_from("<I", blob, 4)[0]
+    chunks = [blob] + list(conts)
+    ci = 0
+    pos = 8
+    strings = []
+
+    def advance_chunk():
+        nonlocal ci, pos
+        ci += 1
+        pos = 0
+        return ci < len(chunks)
+
+    for _ in range(min(unique, 200000)):
+        while ci < len(chunks) and pos >= len(chunks[ci]):
+            if not advance_chunk():
+                return strings
+        if ci >= len(chunks):
+            break
+        buf = chunks[ci]
+        if pos + 3 > len(buf):
+            # header split is rare; stop
+            break
+        cch = struct.unpack_from("<H", buf, pos)[0]
+        pos += 2
+        flags = buf[pos]
+        pos += 1
+        rich = ext = 0
+        if flags & 0x08:
+            if pos + 2 > len(buf):
+                break
+            rich = struct.unpack_from("<H", buf, pos)[0]
+            pos += 2
+        if flags & 0x04:
+            if pos + 4 > len(buf):
+                break
+            ext = struct.unpack_from("<I", buf, pos)[0]
+            pos += 4
+        wide = bool(flags & 0x01)
+        chars = []
+        left = cch
+        while left > 0:
+            if pos >= len(chunks[ci]):
+                if not advance_chunk():
+                    break
+                if pos < len(chunks[ci]):
+                    wide = bool(chunks[ci][pos] & 0x01)
+                    pos += 1
+                continue
+            buf = chunks[ci]
+            if wide:
+                take = min(left, (len(buf) - pos) // 2)
+                chars.append(buf[pos:pos + take * 2].decode("utf-16-le", "replace"))
+                pos += take * 2
+            else:
+                take = min(left, len(buf) - pos)
+                chars.append(buf[pos:pos + take].decode("latin-1"))
+                pos += take
+            left -= take
+        # skip rich/ext, possibly across continues
+        skip = rich * 4 + ext
+        while skip > 0 and ci < len(chunks):
+            avail = len(chunks[ci]) - pos
+            if avail <= 0:
+                if not advance_chunk():
+                    break
+                continue
+            step = min(skip, avail)
+            pos += step
+            skip -= step
+        strings.append("".join(chars))
+    return strings
+
+
+def _ole_text(data, ext):
+    """Старые .doc/.xls/.ppt: сначала структурный разбор, иначе читаемые строки из OLE-контейнера."""
+    import re
+    try:
+        streams = _cfb_streams(data)
+    except Exception:
+        streams = None
+    if streams and ext == ".doc":
+        try:
+            text = _doc_piece_text(streams)
+        except Exception:
+            text = None
+        if text:
+            return text, "doc", ""
+    if streams and ext == ".xls":
+        try:
+            text = _xls_text(streams)
+        except Exception:
+            text = None
+        if text:
+            return text, "xls", ""
+    pieces = []
+    for m in re.finditer(rb"(?:[\x09\x0a\x0d\x20-\x7e\x80-\xff][\x00-\x04]|[\x00-\xff][\x04]){6,}", data):
+        pieces.append(m.group(0).decode("utf-16-le", "ignore"))
+    for m in re.finditer(rb"[\x09\x0a\x0d\x20-\x7e\xc0-\xff\xa8\xb8\xab\xbb\x96\x97\x85]{8,}", data):
+        pieces.append(m.group(0).decode("cp1251", "ignore"))
+    cleaned = []
+    seen = set()
+    junk = ("Microsoft", "Times New Roman", "Calibri", "Arial", "Root Entry", "SummaryInformation",
+            "DocumentSummaryInformation", "WordDocument", "CompObj", "Normal.dot", "KSOProductBuildVer",
+            "WpsCustomData", "PowerPoint Document", "Current User")
+    for s in pieces:
+        s = s.replace("\r", "\n").strip()
+        if len(s) < 6 or s in seen:
+            continue
+        if any(j in s for j in junk):
+            continue
+        letters = sum(ch.isalpha() for ch in s)
+        if letters < 0.5 * len(s):
+            continue
+        seen.add(s)
+        cleaned.append(s)
+    text = "\n".join(cleaned).strip()
+    note = "Старый бинарный формат " + ext + ": текст извлечён приблизительно, форматирование и порядок фрагментов могут отличаться."
+    return text, "ole", note
+
+
+def _ipynb_text(data):
+    import json as _json
+    raw, _ = decode_text_bytes(data)
+    nb = _json.loads(raw)
+    out = []
+    for i, cell in enumerate(nb.get("cells", []), 1):
+        src = cell.get("source", "")
+        if isinstance(src, list):
+            src = "".join(src)
+        kind = cell.get("cell_type", "")
+        if kind == "markdown":
+            out.append("### Ячейка " + str(i) + " (Markdown)")
+            out.append(src.rstrip())
+        elif kind == "code":
+            out.append("### Ячейка " + str(i) + " (код)")
+            out.append("\x60\x60\x60python\n" + src.rstrip() + "\n\x60\x60\x60")
+            outs = []
+            for o in cell.get("outputs", []) or []:
+                if "text" in o:
+                    t = o["text"]
+                    outs.append("".join(t) if isinstance(t, list) else str(t))
+                elif "data" in o:
+                    d = o["data"]
+                    if "text/plain" in d:
+                        t = d["text/plain"]
+                        outs.append("".join(t) if isinstance(t, list) else str(t))
+                    else:
+                        outs.append("[вывод: " + ", ".join(d.keys()) + "]")
+                elif o.get("output_type") == "error":
+                    tb = o.get("traceback") or []
+                    outs.append("\n".join(tb[-5:]) if tb else o.get("evalue", ""))
+            if outs:
+                joined = "\n".join(outs).rstrip()
+                if len(joined) > 1500:
+                    joined = joined[:1500] + "\n… вывод обрезан"
+                out.append("Вывод:\n" + joined)
+        else:
+            out.append(src.rstrip())
+        out.append("")
+    return "\n".join(out).strip(), "ipynb"
+
+
+def _sqlite_text(data):
+    import sqlite3, tempfile, os as _os
+    fd, path = tempfile.mkstemp(suffix=".sqlite")
+    try:
+        with _os.fdopen(fd, "wb") as f:
+            f.write(data)
+        con = sqlite3.connect(path)
+        try:
+            cur = con.cursor()
+            tables = cur.execute("SELECT name, sql FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()
+            out = ["Таблиц: " + str(len(tables))]
+            for name, sql in tables:
+                qn = '"' + name.replace('"', '""') + '"'
+                out.append("")
+                out.append("## Таблица " + name)
+                if sql:
+                    out.append(sql)
+                try:
+                    cnt = cur.execute("SELECT COUNT(*) FROM " + qn).fetchone()[0]
+                    out.append("Строк: " + str(cnt))
+                    q = cur.execute("SELECT * FROM " + qn + " LIMIT 10")
+                    cols = [d[0] for d in q.description]
+                    rows = q.fetchall()
+                    if rows:
+                        out.append("| " + " | ".join(cols) + " |")
+                        out.append("| " + " | ".join(["---"] * len(cols)) + " |")
+                        for r in rows:
+                            vals = []
+                            for v in r:
+                                if isinstance(v, bytes):
+                                    vals.append("<blob " + str(len(v)) + " байт>")
+                                else:
+                                    vals.append(str(v).replace("\n", " ").replace("|", "\\|")[:200] if v is not None else "")
+                            out.append("| " + " | ".join(vals) + " |")
+                except Exception as e:
+                    out.append("Не удалось прочитать таблицу: " + str(e))
+            views = cur.execute("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name").fetchall()
+            if views:
+                out.append("")
+                out.append("Представления: " + ", ".join(v[0] for v in views))
+            return "\n".join(out).strip(), "sqlite"
+        finally:
+            con.close()
+    finally:
+        try:
+            _os.remove(path)
+        except Exception:
+            pass
+
+
+def _csv_text(data, delim):
+    import csv, io
+    text, enc = decode_text_bytes(data)
+    rows = list(csv.reader(io.StringIO(text), delimiter=delim))
+    if not rows:
+        return "", "csv"
+    width = max(len(r) for r in rows[:2000])
+    out = []
+    for i, r in enumerate(rows[:2000]):
+        r = [c.replace("|", "\\|").replace("\n", " ") for c in r] + [""] * (width - len(r))
+        out.append("| " + " | ".join(r) + " |")
+        if i == 0:
+            out.append("| " + " | ".join(["---"] * width) + " |")
+    if len(rows) > 2000:
+        out.append("… показаны первые 2000 строк из " + str(len(rows)))
+    return "\n".join(out), "csv/" + enc
+
+
+TEXT_EXTS = {
+    ".txt", ".md", ".markdown", ".rst", ".log", ".json", ".jsonl", ".ndjson", ".xml", ".yaml", ".yml",
+    ".toml", ".ini", ".cfg", ".conf", ".sql", ".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".cpp", ".cc",
+    ".cxx", ".c", ".h", ".hpp", ".cs", ".java", ".kt", ".go", ".rs", ".php", ".rb", ".sh", ".bash", ".ps1", ".bat", ".cmd",
+    ".css", ".scss", ".less", ".tex", ".lua", ".r", ".swift", ".dart", ".pl", ".vb", ".asm", ".s", ".gradle", ".cmake",
+    ".mk", ".env", ".srt", ".vtt", ".svg", ".vue", ".scala", ".pas",
+}
+
+
+def _looks_text(data):
+    if not data:
+        return True
+    sample = data[:8192]
+    if b"\x00" in sample:
+        return sample.count(b"\x00") > len(sample) // 4
+    bad = sum(1 for b in sample if b < 9 or (13 < b < 32))
+    return bad < 0.05 * len(sample)
+
+
+def _archive_text(data, name, depth=0):
+    import zipfile, tarfile, gzip, io, os as _os
+    entries = []
+    extracted = []
+    total = 0
+    lower = (name or "").lower()
+    bomb = False
+
+    def handle_member(fname, size, reader):
+        nonlocal total
+        entries.append((fname, size))
+        if depth >= 1 or len(extracted) >= 40 or bomb:
+            return
+        base = fname.lower()
+        ext = _os.path.splitext(base)[1]
+        interesting = ext in TEXT_EXTS or ext in (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".html", ".htm",
+                                                   ".pdf", ".ipynb", ".rtf", ".epub", ".fb2", ".csv", ".tsv")
+        if not interesting or size > 2 * 1024 * 1024:
+            return
+        if total + size > ARCHIVE_MAX_TOTAL:
+            return
+        try:
+            content = reader()
+        except Exception:
+            return
+        total += len(content)
+        try:
+            res = parse_file_bytes(fname, content, depth=depth + 1)
+            if res.get("text"):
+                extracted.append("### " + fname + "\n" + res["text"][:8000])
+        except Exception:
+            pass
+
+    if data[:2] == b"PK":
+        z = zipfile.ZipFile(io.BytesIO(data))
+        infos = z.infolist()
+        declared = sum(i.file_size for i in infos)
+        bomb = declared > ARCHIVE_MAX_TOTAL or (declared > 50 * 1024 * 1024 and declared / max(len(data), 1) > 200)
+        for info in infos[:ARCHIVE_MAX_FILES]:
+            if info.is_dir():
+                continue
+            handle_member(info.filename, info.file_size, lambda info=info: _zip_read(z, info.filename))
+        kind = "zip"
+    elif data[:2] == b"\x1f\x8b" and not lower.endswith((".tar.gz", ".tgz")):
+        import zlib
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        raw = d.decompress(data, ARCHIVE_MAX_MEMBER)
+        if raw[257:262] == b"ustar":
+            return _archive_text(raw, lower + ".tar", depth)
+        inner = _os.path.basename(lower)
+        inner = inner[:-3] if inner.endswith(".gz") else (inner or "содержимое")
+        entries.append((inner, len(raw)))
+        res = parse_file_bytes(inner, raw, depth=depth + 1)
+        if res.get("text"):
+            extracted.append("### " + inner + "\n" + res["text"][:20000])
+        kind = "gz"
+    else:
+        tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
+        for m in tf.getmembers()[:ARCHIVE_MAX_FILES]:
+            if not m.isfile():
+                continue
+            handle_member(m.name, m.size, lambda m=m: tf.extractfile(m).read(ARCHIVE_MAX_MEMBER))
+        kind = "tar"
+    out = ["Файлов в архиве: " + str(len(entries)), ""]
+    for fname, size in entries:
+        out.append("- " + fname + " (" + human_size(size) + ")")
+    if len(entries) >= ARCHIVE_MAX_FILES:
+        out.append("… показаны первые " + str(ARCHIVE_MAX_FILES) + " файлов")
+    if bomb:
+        out.append("")
+        out.append("Архив похож на zip-bomb (слишком большое распакованное содержимое), содержимое файлов не извлекалось.")
+    if extracted:
+        out.append("")
+        out.append("## Содержимое текстовых файлов")
+        out.extend(extracted)
+    return "\n".join(out).strip(), kind
+
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".tiff", ".tif"}
+
+
+def _image_text(data, name):
+    import io
+    lines = []
+    try:
+        from PIL import Image, ExifTags
+        img = Image.open(io.BytesIO(data))
+        lines.append("Изображение: " + name)
+        lines.append("Формат: " + str(img.format))
+        lines.append("Размер: " + str(img.width) + "×" + str(img.height) + " px")
+        lines.append("Цветовой режим: " + str(img.mode))
+        try:
+            exif = img.getexif()
+            items = []
+            for k, v in exif.items():
+                tag = ExifTags.TAGS.get(k, str(k))
+                if tag in ("MakerNote", "UserComment", "PrintImageMatching"):
+                    continue
+                sv = str(v)
+                if len(sv) > 120:
+                    sv = sv[:120] + "…"
+                items.append(str(tag) + ": " + sv)
+            if items:
+                lines.append("EXIF: " + "; ".join(items[:25]))
+        except Exception:
+            pass
+        if getattr(img, "n_frames", 1) > 1:
+            lines.append("Кадров: " + str(img.n_frames))
+    except Exception as e:
+        lines.append("Изображение: " + name + " (не удалось прочитать метаданные: " + str(e) + ")")
+    lines.append("")
+    lines.append("Примечание: модель текстовая и не видит содержимое картинки. Доступны только метаданные.")
+    return "\n".join(lines), "image"
+
+
+def _binary_text(data, name):
+    import hashlib, re
+    sigs = [
+        (b"MZ", "исполняемый файл Windows (PE)"),
+        (b"\x7fELF", "исполняемый файл ELF"),
+        (b"%PDF", "PDF"),
+        (b"PK", "ZIP-контейнер"),
+        (b"\xd0\xcf\x11\xe0", "OLE-контейнер Microsoft Office"),
+        (b"SQLite format 3", "база SQLite"),
+        (b"Rar!", "архив RAR"),
+        (b"7z\xbc\xaf\x27\x1c", "архив 7z"),
+    ]
+    kind = "неизвестный бинарный файл"
+    for sig, label in sigs:
+        if data.startswith(sig):
+            kind = label
+            break
+    lines = [
+        "Файл: " + name,
+        "Тип: " + kind,
+        "Размер: " + human_size(len(data)),
+        "SHA-256: " + hashlib.sha256(data).hexdigest(),
+        "Первые байты: " + " ".join("{:02x}".format(b) for b in data[:32]),
+    ]
+    if data.startswith(b"MZ") and len(data) > 0x40:
+        pe = int.from_bytes(data[0x3C:0x40], "little")
+        if 0 < pe < len(data) - 6 and data[pe:pe + 4] == b"PE\x00\x00":
+            machine = int.from_bytes(data[pe + 4:pe + 6], "little")
+            lines.append("PE machine: " + {0x14C: "x86", 0x8664: "x64", 0xAA64: "ARM64"}.get(machine, hex(machine)))
+    if (name or "").lower().endswith(".stl") and len(data) >= 84 and not data.startswith(b"solid"):
+        lines.append("Треугольников: " + str(int.from_bytes(data[80:84], "little")))
+    strings = []
+    for m in re.finditer(rb"[\x20-\x7e]{6,}", data[:5 * 1024 * 1024]):
+        strings.append(m.group(0).decode("ascii"))
+        if len(strings) >= 150:
+            break
+    for m in re.finditer(rb"(?:[\x20-\x7e\xc0-\xff][\x04]){6,}", data[:5 * 1024 * 1024]):
+        try:
+            strings.append(m.group(0).decode("utf-16-le"))
+        except Exception:
+            pass
+        if len(strings) >= 250:
+            break
+    if strings:
+        lines.append("")
+        lines.append("Читаемые строки (фрагмент):")
+        lines.extend("- " + s.strip()[:200] for s in strings[:250] if s.strip())
+    lines.append("")
+    lines.append("Примечание: это бинарный файл, показаны только служебные сведения и найденные строки.")
+    return "\n".join(lines), "binary"
+
+
+def _pdf_objects(data):
+    """Собирает объекты PDF: обычные и внутри объектных потоков (/ObjStm)."""
+    import re, zlib
+    objs = {}
+
+    def inflate(raw):
+        try:
+            return zlib.decompress(raw)
+        except Exception:
+            try:
+                return zlib.decompressobj().decompress(raw)
+            except Exception:
+                return raw
+
+    for m in re.finditer(rb"(?<!\d)(\d+)\s+(\d+)\s+obj\b(.*?)endobj", data, re.S):
+        num = int(m.group(1))
+        body = m.group(3)
+        sm = re.search(rb"stream\r?\n(.*?)endstream", body, re.S)
+        stream = None
+        head = body
+        if sm:
+            head = body[:sm.start()]
+            stream = sm.group(1)
+            if b"/FlateDecode" in head:
+                stream = inflate(stream)
+        objs[num] = (head, stream)
+    # объектные потоки
+    for num, (head, stream) in list(objs.items()):
+        if stream is None or b"/ObjStm" not in head:
+            continue
+        try:
+            n = int(re.search(rb"/N\s+(\d+)", head).group(1))
+            first = int(re.search(rb"/First\s+(\d+)", head).group(1))
+            header = stream[:first].split()
+            for i in range(n):
+                onum = int(header[2 * i])
+                off = int(header[2 * i + 1])
+                end = first + int(header[2 * i + 3]) if i + 1 < n else len(stream)
+                objs.setdefault(onum, (stream[first + off:end], None))
+        except Exception:
+            continue
+    return objs
+
+
+def _pdf_cmap_parse(dec):
+    import re
+    cmap = {}
+    width = 1
+    cs = re.search(rb"begincodespacerange(.*?)endcodespacerange", dec, re.S)
+    if cs:
+        hs = re.findall(rb"<([0-9A-Fa-f]+)>", cs.group(1))
+        if hs:
+            width = max(1, len(hs[0]) // 2)
+    for blk in re.finditer(rb"beginbfchar(.*?)endbfchar", dec, re.S):
+        for a, b in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", blk.group(1)):
+            try:
+                cmap[bytes.fromhex(a.decode())] = bytes.fromhex(b.decode()).decode("utf-16-be", "ignore")
+            except Exception:
+                pass
+    for blk in re.finditer(rb"beginbfrange(.*?)endbfrange", dec, re.S):
+        body = blk.group(1)
+        for a, b, c in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", body):
+            try:
+                start, end = int(a, 16), int(b, 16)
+                w = len(a) // 2
+                base_bytes = bytes.fromhex(c.decode())
+                if end - start > 65535:
+                    continue
+                if len(base_bytes) == 2:
+                    base = int.from_bytes(base_bytes, "big")
+                    for i in range(end - start + 1):
+                        cmap[(start + i).to_bytes(w, "big")] = chr(base + i)
+                else:
+                    prefix = base_bytes[:-2]
+                    base = int.from_bytes(base_bytes[-2:], "big")
+                    for i in range(end - start + 1):
+                        cmap[(start + i).to_bytes(w, "big")] = (prefix + (base + i).to_bytes(2, "big")).decode("utf-16-be", "ignore")
+            except Exception:
+                pass
+        for a, b, arr in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[(.*?)\]", body, re.S):
+            try:
+                start = int(a, 16)
+                w = len(a) // 2
+                for i, h in enumerate(re.findall(rb"<([0-9A-Fa-f]+)>", arr)):
+                    cmap[(start + i).to_bytes(w, "big")] = bytes.fromhex(h.decode()).decode("utf-16-be", "ignore")
+            except Exception:
+                pass
+    return cmap, width
+
+
+def _pdf_unescape_literal(b):
+    import re
+    out = bytearray()
+    i = 0
+    while i < len(b):
+        c = b[i]
+        if c == 0x5C and i + 1 < len(b):
+            n = b[i + 1]
+            mp = {0x6E: 10, 0x72: 13, 0x74: 9, 0x62: 8, 0x66: 12, 0x28: 40, 0x29: 41, 0x5C: 92}
+            if n in mp:
+                out.append(mp[n]); i += 2; continue
+            m = re.match(rb"[0-7]{1,3}", b[i + 1:i + 4])
+            if m:
+                out.append(int(m.group(0), 8) & 0xFF); i += 1 + len(m.group(0)); continue
+            if n in (10, 13):
+                i += 2; continue
+            out.append(n); i += 2; continue
+        out.append(c); i += 1
+    return bytes(out)
+
+
+def extract_pdf_builtin(data):
+    """Разбор PDF без библиотек: потоки FlateDecode, шрифты и их карты ToUnicode."""
+    import re
+    objs = _pdf_objects(data)
+
+    def resolve_dict_fonts(res_body):
+        fonts = {}
+        m = re.search(rb"/Font\s*(\d+)\s+0\s+R", res_body)
+        fdict = None
+        if m and int(m.group(1)) in objs:
+            fdict = objs[int(m.group(1))][0]
+        else:
+            m2 = re.search(rb"/Font\s*<<(.*?)>>", res_body, re.S)
+            if m2:
+                fdict = m2.group(1)
+        if fdict is None:
+            return fonts
+        for name, num in re.findall(rb"/([^\s/<>\[\]]+)\s+(\d+)\s+0\s+R", fdict):
+            fobj = objs.get(int(num))
+            if not fobj:
+                continue
+            tu = re.search(rb"/ToUnicode\s+(\d+)\s+0\s+R", fobj[0])
+            cmap, width = {}, 1
+            if tu and int(tu.group(1)) in objs and objs[int(tu.group(1))][1]:
+                cmap, width = _pdf_cmap_parse(objs[int(tu.group(1))][1])
+            fonts[name.decode("latin-1")] = (cmap, width)
+        return fonts
+
+    pages = []
+    for num, (head, stream) in objs.items():
+        if re.search(rb"/Type\s*/Page\b", head) and not re.search(rb"/Type\s*/Pages\b", head):
+            pages.append((num, head))
+    pages.sort()
+
+    def page_contents(head):
+        m = re.search(rb"/Contents\s*(\d+)\s+0\s+R", head)
+        if m:
+            o = objs.get(int(m.group(1)))
+            if not o:
+                return b""
+            if o[1] is not None:
+                return o[1]
+            parts = []
+            for r in re.findall(rb"(\d+)\s+0\s+R", o[0]):
+                oo = objs.get(int(r))
+                if oo and oo[1] is not None:
+                    parts.append(oo[1])
+            return b"\n".join(parts)
+        m = re.search(rb"/Contents\s*\[(.*?)\]", head, re.S)
+        if m:
+            parts = []
+            for r in re.findall(rb"(\d+)\s+0\s+R", m.group(1)):
+                oo = objs.get(int(r))
+                if oo and oo[1] is not None:
+                    parts.append(oo[1])
+            return b"\n".join(parts)
+        return b""
+
+    def page_fonts(head):
+        m = re.search(rb"/Resources\s+(\d+)\s+0\s+R", head)
+        if m and int(m.group(1)) in objs:
+            return resolve_dict_fonts(objs[int(m.group(1))][0])
+        return resolve_dict_fonts(head)
+        return {}
+
+    out_pages = []
+    for num, head in pages:
+        content = page_contents(head)
+        fonts = page_fonts(head)
+        if not content:
+            continue
+        cur = ({}, 1)
+        pieces = []
+
+        def decode_bytes(b):
+            cmap, width = cur
+            if cmap:
+                res = []
+                for i in range(0, len(b), width):
+                    res.append(cmap.get(b[i:i + width], ""))
+                return "".join(res)
+            if b[:2] in (b"\xfe\xff",):
+                return b[2:].decode("utf-16-be", "ignore")
+            try:
+                return b.decode("utf-8")
+            except UnicodeDecodeError:
+                return b.decode("cp1251", "replace")
+
+        token_re = re.compile(
+            rb"/(?P<font>[^\s/<>\[\]()]+)\s+[\d.]+\s+Tf"
+            rb"|\((?P<lit>(?:\\.|[^\\)])*)\)\s*(?:Tj|'|\")"
+            rb"|<(?P<hex>[0-9A-Fa-f\s]*)>\s*(?:Tj|'|\")"
+            rb"|\[(?P<arr>.*?)\]\s*TJ"
+            rb"|(?P<nl>T\*|Td|TD|Tm)",
+            re.S)
+        for tm in token_re.finditer(content):
+            if tm.group("font") is not None:
+                cur = fonts.get(tm.group("font").decode("latin-1"), ({}, 1))
+            elif tm.group("lit") is not None:
+                pieces.append(decode_bytes(_pdf_unescape_literal(tm.group("lit"))))
+            elif tm.group("hex") is not None:
+                h = re.sub(rb"\s", b"", tm.group("hex"))
+                if len(h) % 2:
+                    h += b"0"
+                pieces.append(decode_bytes(bytes.fromhex(h.decode())))
+            elif tm.group("arr") is not None:
+                arr = tm.group("arr")
+                for it in re.finditer(rb"\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]*>|-?\d+(?:\.\d+)?", arr):
+                    t = it.group(0)
+                    if t.startswith(b"("):
+                        pieces.append(decode_bytes(_pdf_unescape_literal(t[1:-1])))
+                    elif t.startswith(b"<"):
+                        h = re.sub(rb"\s", b"", t[1:-1])
+                        if len(h) % 2:
+                            h += b"0"
+                        pieces.append(decode_bytes(bytes.fromhex(h.decode())))
+                    else:
+                        try:
+                            if float(t) <= -180:
+                                pieces.append(" ")
+                        except Exception:
+                            pass
+            elif tm.group("nl") is not None:
+                if pieces and not pieces[-1].endswith("\n"):
+                    pieces.append("\n")
+        out_pages.append("".join(pieces).strip())
+    return "\n\n".join(p for p in out_pages if p).strip()
+
+
+def parse_file_bytes(name, data, depth=0):
+    """Возвращает dict: ok, text, kind, note. Не бросает исключение наружу."""
+    import os as _os, zipfile, io
+    ext = _os.path.splitext(name or "")[1].lower()
+    if (name or "").lower().endswith(".tar.gz"):
+        ext = ".tar.gz"
+    note = ""
+    kind = ext.lstrip(".") or "file"
+    text = ""
+    try:
+        if ext in (".docx", ".docm", ".dotx"):
+            text, kind = _docx_text(data)
+        elif ext in (".xlsx", ".xlsm", ".xltx"):
+            text, kind = _xlsx_text(data)
+        elif ext in (".pptx", ".pptm", ".ppsx"):
+            text, kind = _pptx_text(data)
+        elif ext in (".odt", ".ods", ".odp"):
+            text, kind = _odf_text(data, ext[1:])
+        elif ext == ".epub":
+            text, kind = _epub_text(data)
+        elif ext == ".fb2" or (name or "").lower().endswith(".fb2.zip"):
+            text, kind = _fb2_text(data)
+        elif ext == ".rtf":
+            text, kind = _rtf_text(data)
+        elif ext in (".doc", ".xls", ".ppt"):
+            if data[:2] == b"PK":
+                text, kind = {".doc": _docx_text, ".xls": _xlsx_text, ".ppt": _pptx_text}[ext](data)
+            elif data.lstrip()[:5] == b"{\\rtf":
+                text, kind = _rtf_text(data)
+            else:
+                text, kind, note = _ole_text(data, ext)
+        elif ext == ".pdf" or data[:4] == b"%PDF":
+            text, how = extract_pdf_text(data)
+            try:
+                hx = extract_pdf_builtin(data)
+            except Exception:
+                hx = ""
+            def cyr(s):
+                return sum(1 for ch in s if "\u0400" <= ch <= "\u04ff")
+            if hx and (not text or cyr(hx) > cyr(text) or len(hx) > 1.5 * len(text or "")):
+                text, how = hx, "builtin-tounicode"
+            kind = "pdf/" + str(how)
+            if not text:
+                note = "Не удалось извлечь текст из PDF: возможно, это скан или шрифты без карты символов."
+        elif ext == ".ipynb":
+            text, kind = _ipynb_text(data)
+        elif data[:15] == b"SQLite format 3":
+            text, kind = _sqlite_text(data)
+        elif ext in (".zip", ".whl", ".jar", ".tar", ".gz", ".tgz", ".tar.gz"):
+            text, kind = _archive_text(data, name or "", depth)
+        elif ext in IMAGE_EXTS or data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"\xff\xd8\xff":
+            text, kind = _image_text(data, name or "")
+        elif ext in (".html", ".htm", ".xhtml"):
+            raw, enc = decode_text_bytes(data)
+            text, kind = html_to_text(raw), "html/" + enc
+        elif ext in (".csv", ".tsv"):
+            text, kind = _csv_text(data, "\t" if ext == ".tsv" else ",")
+        elif data.startswith((b"MZ", b"\x7fELF", b"Rar!", b"7z\xbc\xaf\x27\x1c", b"\xd0\xcf\x11\xe0")):
+            text, kind = _binary_text(data, name or "")
+        elif ext in TEXT_EXTS or _looks_text(data):
+            raw, enc = decode_text_bytes(data)
+            if ext == ".json":
+                try:
+                    import json as _json
+                    raw = _json.dumps(_json.loads(raw), ensure_ascii=False, indent=2)
+                except Exception:
+                    pass
+            text, kind = raw, "text/" + enc
+        elif data[:2] == b"PK":
+            z = zipfile.ZipFile(io.BytesIO(data))
+            ns = set(z.namelist())
+            if "word/document.xml" in ns:
+                text, kind = _docx_text(data)
+            elif "xl/workbook.xml" in ns:
+                text, kind = _xlsx_text(data)
+            elif any(n.startswith("ppt/slides/") for n in ns):
+                text, kind = _pptx_text(data)
+            elif "content.xml" in ns:
+                text, kind = _odf_text(data, "odt")
+            else:
+                text, kind = _archive_text(data, (name or "") + ".zip", depth)
+        else:
+            text, kind = _binary_text(data, name or "")
+    except Exception as e:
+        try:
+            text, kind = _binary_text(data, name or "")
+            note = "Не удалось разобрать файл как " + (ext or "известный тип") + " (" + str(e)[:200] + "), показаны служебные сведения."
+        except Exception:
+            text, kind = "", "error"
+            note = "Не удалось прочитать файл: " + str(e)[:200]
+    text = (text or "").replace("\x00", "")
+    truncated = False
+    if len(text) > MAX_EXTRACT_CHARS:
+        text = text[:MAX_EXTRACT_CHARS]
+        truncated = True
+        note = (note + " " if note else "") + "Текст файла обрезан до " + str(MAX_EXTRACT_CHARS) + " символов, чтобы поместиться в контекст модели."
+    return {"ok": True, "name": name, "text": text, "kind": kind, "note": note.strip(),
+            "truncated": truncated, "size": len(data), "chars": len(text)}
+
+
+def build_prompt_messages(chat):
+    msgs = [m for m in chat.get("messages", []) if m.get("role") in ("user", "assistant")]
+    limit = MAX_HISTORY_PAIRS * 2
+    if len(msgs) > limit:
+        msgs = msgs[-limit:]
+    # контекст должен начинаться с сообщения пользователя
+    while msgs and msgs[0].get("role") != "user":
+        msgs = msgs[1:]
+    sys_prompt = (store["settings"].get("system_prompt") or "").strip()
+    out = []
+    if sys_prompt:
+        out.append({"role": "system", "content": sys_prompt})
+    for m in msgs:
+        out.append({"role": m["role"], "content": m.get("content", "")})
+    return out
+
+
+def is_oom(e):
+    name = type(e).__name__
+    return "OutOfMemory" in name or "out of memory" in str(e).lower()
+
+
+
+def find_token_loop(ids):
+    """Ищет зацикливание в конце списка токенов.
+
+    Возвращает индекс начала второго повтора цикла (место, где ответ можно обрезать)
+    или None. Цикл — фрагмент длиной p, повторённый подряд несколько раз.
+    """
+    n = len(ids)
+    for p in range(1, 41):
+        if p == 1:
+            reps = 6
+        elif p <= 3:
+            reps = 4
+        elif p <= 8:
+            reps = 3
+        else:
+            reps = 3
+        need = p * reps
+        if n < need:
+            continue
+        tail_start = n - need
+        ok = True
+        for i in range(tail_start + p, n):
+            if ids[i] != ids[i - p]:
+                ok = False
+                break
+        if not ok:
+            continue
+        # расширяем цикл назад до его первого появления
+        start = tail_start
+        while start - 1 >= 0 and ids[start - 1] == ids[start - 1 + p]:
+            start -= 1
+        return min(n, start + p)
+    return None
+
+
+
+def find_degeneration(ids):
+    """Замечает распад ответа раньше строгого цикла.
+
+    В окне последних 32 токенов у нормального текста обычно больше 15 разных токенов.
+    Если разнообразие падает или один токен занимает треть окна, ответ уже ушёл в мусор.
+    Возвращает индекс начала такого окна или None.
+    """
+    W = 32
+    if len(ids) < W:
+        return None
+    from collections import Counter
+    window = ids[-W:]
+    counts = Counter(window)
+    if len(counts) <= 14 or counts.most_common(1)[0][1] >= 11:
+        return len(ids) - W
+    return None
+
+
+def trim_to_sentence_end(text):
+    """После обрезки мусора убирает оборванный хвост до конца последнего предложения."""
+    if not text:
+        return text
+    best = -1
+    for mark in (".", "!", "?", "…", "\n"):
+        i = text.rfind(mark)
+        if i > best:
+            best = i
+    if best >= 40:
+        return text[:best + 1].rstrip()
+    return text.rstrip()
+
+
+_LOOP_TEXT_RE = None
+
+
+def trim_degenerate_tail(text):
+    """Обрезает хвост ответа, если короткая фраза повторяется подряд много раз."""
+    global _LOOP_TEXT_RE
+    if not text or len(text) < 40:
+        return text
+    if _LOOP_TEXT_RE is None:
+        import re
+        _LOOP_TEXT_RE = re.compile(r"(.{1,60}?)\1{3,}", re.S)
+    best = None
+    for m in _LOOP_TEXT_RE.finditer(text):
+        unit = m.group(1)
+        if not unit.strip():
+            continue
+        if best is None or m.start() < best:
+            best = m.start()
+    if best is None or best < 10:
+        return text
+    cut = text[:best].rstrip()
+    return cut if len(cut) >= 10 else text
+
+def generate_stream(chat, settings):
+    """Генератор событий SSE: token / done / error."""
+    from transformers import TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList
+
+    loop_state = {"cut": None, "checked": 0}
+
+    class StopFlag(StoppingCriteria):
+        def __call__(self, input_ids, scores, **kwargs):
+            if stop_event.is_set():
+                return True
+            gen = input_ids[0, prompt_len_box[0]:].tolist()
+            # проверяем не на каждом токене, а каждые 2 — дешевле
+            if len(gen) >= 6 and len(gen) - loop_state["checked"] >= 2:
+                loop_state["checked"] = len(gen)
+                cut = find_token_loop(gen)
+                if cut is None:
+                    cut = find_degeneration(gen)
+                if cut is not None:
+                    loop_state["cut"] = cut
+                    return True
+            return False
+
+    prompt_len_box = [0]
+
+    messages = build_prompt_messages(chat)
+    temperature = float(settings.get("temperature", 0.7))
+    max_new = int(settings.get("max_new_tokens", 2048))
+
+    inputs = tok.apply_chat_template(
+        messages, add_generation_prompt=True, return_tensors="pt", return_dict=True,
+    ).to(model.device)
+    prompt_len = int(inputs["input_ids"].shape[-1])
+    prompt_len_box[0] = prompt_len
+
+    streamer = TextIteratorStreamer(tok, skip_prompt=True, skip_special_tokens=True, timeout=600)
+    result = {"error": None, "new_tokens": None}
+
+    top_p = float(settings.get("top_p", 0.8))
+    top_k = int(settings.get("top_k", 20))
+    rep = float(settings.get("repetition_penalty", 1.05))
+    gen_kwargs = dict(
+        max_new_tokens=max_new,
+        repetition_penalty=rep,
+        pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else 151643,
+        eos_token_id=[151645, 151643],
+        use_cache=True,
+        streamer=streamer,
+        stopping_criteria=StoppingCriteriaList([StopFlag()]),
+    )
+    if temperature > 0.01:
+        gen_kwargs.update(do_sample=True, temperature=temperature, top_p=top_p, top_k=top_k)
+    else:
+        gen_kwargs.update(do_sample=False)
+
+    def _run():
+        try:
+            with torch.inference_mode():
+                out = model.generate(**inputs, **gen_kwargs)
+            result["new_tokens"] = int(out.shape[-1]) - prompt_len
+            result["ids"] = out[0][prompt_len:].tolist()
+        except Exception as e:
+            result["error"] = e
+            log("Ошибка генерации:\n" + traceback.format_exc())
+            try:
+                streamer.end()
+            except Exception:
+                pass
+
+    th = threading.Thread(target=_run, daemon=True)
+    t0 = time.perf_counter()
+    th.start()
+    pieces = []
+    try:
+        for piece in streamer:
+            if piece:
+                pieces.append(piece)
+                yield {"type": "token", "text": piece}
+    except Exception as e:  # таймаут стримера и т.п.
+        result["error"] = result["error"] or e
+    finally:
+        if th.is_alive() and result["error"] is None and stop_event.is_set():
+            pass
+    th.join()
+    elapsed = max(time.perf_counter() - t0, 1e-6)
+    answer = "".join(pieces)
+    loop_cut = False
+    ids = result.get("ids")
+    if ids and result["error"] is None:
+        cut = loop_state["cut"]
+        if cut is None:
+            cut = find_token_loop(ids)
+        if cut is None:
+            # первое окно, где текст уже распался
+            for end in range(32, len(ids) + 1):
+                c = find_degeneration(ids[:end])
+                if c is not None:
+                    cut = c
+                    break
+        if cut is not None and cut < len(ids):
+            kept = [t for t in ids[:cut] if t not in (151645, 151643)]
+            answer = tok.decode(kept, skip_special_tokens=True)
+            loop_cut = True
+            log(f"Обнаружено зацикливание: обрезано {len(ids) - cut} из {len(ids)} токенов")
+    trimmed = trim_degenerate_tail(answer)
+    if trimmed != answer:
+        answer = trimmed
+        loop_cut = True
+    if loop_cut:
+        answer = trim_to_sentence_end(answer)
+
+    if result["error"] is not None:
+        err = result["error"]
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        if is_oom(err):
+            yield {"type": "error", "message": "Не хватило видеопамяти. Сократите историю или max_new_tokens.",
+                   "text": answer}
+        else:
+            yield {"type": "error", "message": f"Ошибка генерации: {err}", "text": answer}
+        return
+
+    n = result["new_tokens"]
+    if n is None:
+        n = len(tok.encode(answer, add_special_tokens=False))
+    # последний токен может быть EOS — не считаем его как текст, но для скорости это неважно
+    yield {"type": "done", "text": answer, "tokens": n, "seconds": round(elapsed, 2),
+           "tps": round(n / elapsed, 1), "stopped": stop_event.is_set(), "loop_cut": loop_cut}
+
+
+FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="7" fill="#615CED"/>'
+    '<text x="16" y="22.5" font-family="Segoe UI,Arial,sans-serif" font-size="19" '
+    'font-weight="600" text-anchor="middle" fill="#FFFFFF">Q</text></svg>'
+).encode("utf-8")
+
+
+# ---------------------------------------------------------------- http
+server_ref = {"server": None}
+
+
+def open_app_window():
+    url = f"http://{HOST}:{PORT}/"
+    candidates = [
+        os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%LocalAppData%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+    ]
+    for exe in candidates:
+        if exe and os.path.isfile(exe):
+            try:
+                subprocess.Popen([exe, f"--app={url}", "--window-size=1180,780"],
+                                 close_fds=True)
+                log(f"Открыто окно приложения: {exe}")
+                return
+            except Exception as e:
+                log(f"Не удалось запустить {exe}: {e}")
+    webbrowser.open(url)
+    log("Открыт браузер по умолчанию")
+
+
+def probe_existing():
+    try:
+        with urllib.request.urlopen(f"http://{HOST}:{PORT}/api/status", timeout=2) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            return data.get("app") == APP_ID
+    except Exception:
+        return False
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "QwenChat/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    # helpers
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False)
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json_body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        if n <= 0:
+            return {}
+        raw = self.rfile.read(n)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _sse_start(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def _sse(self, obj):
+        self.wfile.write(b"data: " + json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n\n")
+        self.wfile.flush()
+
+    # routes
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            try:
+                with open(UI_FILE, "rb") as f:
+                    html = f.read()
+                self._send(200, html, "text/html; charset=utf-8")
+            except Exception as e:
+                self._send(500, f"Не найден qwen_ui.html: {e}", "text/plain; charset=utf-8")
+            return
+        if path == "/favicon.ico":
+            ico = os.path.join(BASE_DIR, "qwen_app.ico")
+            if os.path.exists(ico):
+                with open(ico, "rb") as f:
+                    self._send(200, f.read(), "image/x-icon")
+            else:
+                self._send(200, FAVICON_SVG, "image/svg+xml")
+            return
+        if path == "/api/status":
+            with state_lock:
+                s = dict(state)
+            s["app"] = APP_ID
+            s["idle_unload_min"] = store["settings"].get("idle_unload_min", 0)
+            s["idle_seconds"] = int(time.time() - last_activity["t"])
+            s["busy"] = gen_lock.locked()
+            info = active_model_info()
+            s["active_model"] = info
+            s["models"] = discover_models()
+            s["generating_chat"] = generating["chat_id"]
+            if torch is not None and s["status"] == "ready":
+                try:
+                    if torch.cuda.is_available():
+                        s["vram_used_gb"] = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
+                except Exception:
+                    pass
+            self._send(200, s)
+            return
+        if path == "/api/chats":
+            with store_lock:
+                chats = sorted(store["chats"], key=lambda c: c.get("updated", ""), reverse=True)
+                self._send(200, {"chats": [chat_summary(c) for c in chats]})
+            return
+        if path.startswith("/api/chats/"):
+            cid = path[len("/api/chats/"):]
+            with store_lock:
+                c = find_chat(cid)
+                if not c:
+                    self._send(404, {"error": "Чат не найден"})
+                    return
+                self._send(200, c)
+            return
+        if path == "/api/settings":
+            with store_lock:
+                self._send(200, {"settings": store["settings"], "defaults": DEFAULT_SETTINGS, "presets": PRESETS})
+            return
+        self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/chats":
+            with store_lock:
+                c = {"id": uuid.uuid4().hex[:12], "title": "Новый чат",
+                     "created": now_iso(), "updated": now_iso(), "messages": []}
+                store["chats"].append(c)
+                save_store()
+                self._send(200, c)
+            return
+        if path == "/api/settings":
+            body = self._json_body()
+            with store_lock:
+                merged = dict(store["settings"])
+                merged.update(body.get("settings", body))
+                store["settings"] = sanitize_settings(merged)
+                save_store()
+                self._send(200, {"settings": store["settings"]})
+            return
+        if path in ("/api/vram/clear", "/api/model/sleep"):
+            touch()
+            ok, msg = unload_model()
+            alloc = None
+            if torch is not None and torch.cuda.is_available():
+                alloc = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
+            self._send(200 if ok else 409, {"ok": ok, "message": msg, "status": state["status"], "allocated_gb": alloc})
+            return
+        if path == "/api/model/select":
+            touch()
+            body = self._json_body()
+            mid = str(body.get("id") or body.get("model") or "").strip()
+            if not mid:
+                self._send(400, {"ok": False, "message": "Не указана модель"})
+                return
+            ok, msg, code = switch_model(mid)
+            alloc = None
+            if torch is not None and torch.cuda.is_available():
+                try:
+                    alloc = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
+                except Exception:
+                    pass
+            self._send(code, {"ok": ok, "message": msg, "status": state["status"],
+                              "active_model": active_model_info(), "models": discover_models(),
+                              "allocated_gb": alloc})
+            return
+        if path == "/api/model/wake":
+            touch()
+            with state_lock:
+                st = state["status"]
+            if st in ("sleeping", "error"):
+                threading.Thread(target=ensure_loaded, daemon=True).start()
+            self._send(200, {"ok": True, "status": state["status"]})
+            return
+        if path == "/api/parse-file":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > MAX_UPLOAD_BYTES * 2:
+                self._send(400, {"ok": False, "message": "Пустой файл или файл больше 60 МБ"})
+                return
+            body = self.rfile.read(n)
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            name = ""
+            data = b""
+            try:
+                if "application/json" in ctype:
+                    import base64
+                    obj = json.loads(body.decode("utf-8"))
+                    name = str(obj.get("name") or "file")
+                    data = base64.b64decode(obj.get("data") or "")
+                elif "multipart/form-data" in ctype:
+                    from email.parser import BytesParser
+                    from email.policy import HTTP
+                    msg = BytesParser(policy=HTTP).parsebytes(
+                        b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n" + body)
+                    for part in msg.iter_parts():
+                        fn = part.get_filename()
+                        if fn:
+                            name = fn
+                            data = part.get_payload(decode=True) or b""
+                            break
+                else:
+                    from urllib.parse import unquote
+                    name = unquote(self.headers.get("X-Filename") or "file")
+                    data = body
+            except Exception as e:
+                self._send(400, {"ok": False, "message": "Не удалось прочитать запрос: " + str(e)[:200]})
+                return
+            if len(data) > MAX_UPLOAD_BYTES:
+                self._send(400, {"ok": False, "message": "Файл больше 60 МБ: " + name})
+                return
+            name = os.path.basename(name.replace("\\", "/")) or "file"
+            res = parse_file_bytes(name, data)
+            self._send(200, res)
+            return
+        if path == "/api/pdf":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n <= 0 or n > 40 * 1024 * 1024:
+                self._send(400, {"ok": False, "message": "Пустой или слишком большой PDF"})
+                return
+            data = self.rfile.read(n)
+            try:
+                text, how = extract_pdf_text(data)
+            except Exception as e:
+                log("Ошибка PDF:\n" + traceback.format_exc())
+                text, how = "", "error"
+            if text:
+                self._send(200, {"ok": True, "text": text[:200000], "method": how})
+            else:
+                self._send(200, {"ok": False, "method": how,
+                                 "message": "Не удалось извлечь текст из этого PDF (возможно, это скан или особые шрифты). Скопируйте текст вручную."})
+            return
+        if path.startswith("/api/chats/") and path.endswith("/clear"):
+            cid = path[len("/api/chats/"):-len("/clear")]
+            if generating["chat_id"] == cid:
+                stop_event.set()
+                gen_lock.acquire(timeout=20) and gen_lock.release()
+            with store_lock:
+                c = find_chat(cid)
+                if not c:
+                    self._send(404, {"error": "Чат не найден"})
+                    return
+                c["messages"] = []
+                c["title"] = "Новый чат"
+                c["updated"] = now_iso()
+                save_store()
+                self._send(200, c)
+            return
+        if path == "/api/stop":
+            stop_event.set()
+            self._send(200, {"ok": True})
+            return
+        if path == "/api/shutdown":
+            self._send(200, {"ok": True, "message": "Сервер выключается"})
+            log("Получена команда выключения")
+            stop_event.set()
+            threading.Thread(target=shutdown_later, daemon=True).start()
+            return
+        if path == "/api/chat":
+            self.handle_chat()
+            return
+        if path.startswith("/api/chats/") and path.endswith("/rename"):
+            cid = path[len("/api/chats/"):-len("/rename")]
+            body = self._json_body()
+            with store_lock:
+                c = find_chat(cid)
+                if not c:
+                    self._send(404, {"error": "Чат не найден"})
+                    return
+                title = str(body.get("title", "")).strip()
+                if title:
+                    c["title"] = title[:80]
+                    save_store()
+                self._send(200, chat_summary(c))
+            return
+        self._send(404, {"error": "not found"})
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/chats/"):
+            cid = path[len("/api/chats/"):]
+            if generating["chat_id"] == cid:
+                stop_event.set()
+            with store_lock:
+                before = len(store["chats"])
+                store["chats"] = [c for c in store["chats"] if c.get("id") != cid]
+                save_store()
+                self._send(200 if len(store["chats"]) < before else 404, {"ok": len(store["chats"]) < before})
+            return
+        self._send(404, {"error": "not found"})
+
+    def handle_chat(self):
+        body = self._json_body()
+        text = str(body.get("message", "")).strip()
+        cid = body.get("chat_id")
+        regenerate = bool(body.get("regenerate"))
+        edit_index = body.get("edit_index")
+        if not text and not regenerate:
+            self._send(400, {"error": "Пустое сообщение"})
+            return
+        touch()
+        with state_lock:
+            st = state["status"]
+        if st != "ready" or model is None:
+            if st == "loading" and model is None and state.get("load_seconds") is None and False:
+                pass
+            if not ensure_loaded():
+                self._send(503, {"error": state["message"] if state["status"] == "error" else "Модель не успела загрузиться"})
+                return
+        if not gen_lock.acquire(blocking=False):
+            self._send(409, {"error": "Модель уже отвечает"})
+            return
+        try:
+            with store_lock:
+                chat = find_chat(cid) if cid else None
+                if chat is None:
+                    chat = {"id": uuid.uuid4().hex[:12], "title": "Новый чат",
+                            "created": now_iso(), "updated": now_iso(), "messages": []}
+                    store["chats"].append(chat)
+                msgs = chat.setdefault("messages", [])
+                if edit_index is not None:
+                    try:
+                        ei = int(edit_index)
+                    except Exception:
+                        ei = -1
+                    if ei < 0 or ei >= len(msgs) or msgs[ei].get("role") != "user":
+                        self._send(400, {"error": "Это сообщение нельзя изменить"})
+                        return
+                    del msgs[ei:]
+                    msgs.append({"role": "user", "content": text, "ts": now_iso()})
+                    if ei == 0 or not chat.get("title") or chat.get("title") == "Новый чат":
+                        first_user = next((m for m in msgs if m.get("role") == "user"), None)
+                        if first_user is not None and msgs.index(first_user) == 0:
+                            chat["title"] = make_title(first_user.get("content"))
+                elif regenerate:
+                    if msgs and msgs[-1].get("role") == "assistant":
+                        msgs.pop()
+                    if not msgs or msgs[-1].get("role") != "user":
+                        self._send(400, {"error": "Нечего перегенерировать"})
+                        return
+                else:
+                    msgs.append({"role": "user", "content": text, "ts": now_iso()})
+                    if not chat.get("title") or chat.get("title") == "Новый чат":
+                        first_user = next((m for m in msgs if m.get("role") == "user"), None)
+                        chat["title"] = make_title(first_user.get("content") if first_user else text)
+                chat["updated"] = now_iso()
+                save_store()
+                settings = dict(store["settings"])
+                cid = chat["id"]
+                title = chat["title"]
+
+            stop_event.clear()
+            generating["chat_id"] = cid
+            self._sse_start()
+            self._sse({"type": "start", "chat_id": cid, "title": title})
+            final = None
+            client_gone = False
+            try:
+                for ev in generate_stream(chat, settings):
+                    if ev["type"] in ("done", "error"):
+                        final = ev
+                        break
+                    if not client_gone:
+                        try:
+                            self._sse(ev)
+                        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                            client_gone = True
+                            stop_event.set()
+            except Exception as e:
+                log("Сбой потока генерации:\n" + traceback.format_exc())
+                final = {"type": "error", "message": str(e), "text": ""}
+
+            if final is None:
+                final = {"type": "error", "message": "Генерация прервана", "text": ""}
+
+            answer = final.get("text", "") or ""
+            with store_lock:
+                c = find_chat(cid)
+                if c is not None and (answer.strip() or final["type"] == "done"):
+                    m = {"role": "assistant", "content": answer, "ts": now_iso()}
+                    if final["type"] == "done":
+                        m["tokens"] = final.get("tokens")
+                        m["tps"] = final.get("tps")
+                        m["seconds"] = final.get("seconds")
+                        if final.get("stopped"):
+                            m["stopped"] = True
+                    c["messages"].append(m)
+                    c["updated"] = now_iso()
+                    save_store()
+            final["chat_id"] = cid
+            if not client_gone:
+                try:
+                    self._sse(final)
+                except Exception:
+                    pass
+        finally:
+            generating["chat_id"] = None
+            touch()
+            gen_lock.release()
+
+
+def shutdown_later():
+    time.sleep(0.3)
+    srv = server_ref["server"]
+    try:
+        if srv:
+            srv.shutdown()
+    except Exception:
+        pass
+    # ждём окончания генерации, затем выходим и освобождаем VRAM
+    got = gen_lock.acquire(timeout=15)
+    log("Сервер остановлен, выход")
+    try:
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+# ---------------------------------------------------------------- tray + hotkey
+def focus_or_open_window():
+    if os.name != "nt":
+        open_app_window()
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            n = user32.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            if buf.value.startswith("Qwen3-4B Chat"):
+                found.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(cb, 0)
+        if found:
+            hwnd = found[0]
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            return
+    except Exception:
+        log("Не удалось найти окно:\n" + traceback.format_exc())
+    open_app_window()
+
+
+def run_hotkey():
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x0001, 0x0002, 0x4000
+        if not user32.RegisterHotKey(None, 0x51A1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x51):
+            log("Ctrl+Alt+Q занят другой программой, глобальный хоткей не зарегистрирован")
+            return
+        log("Глобальный хоткей Ctrl+Alt+Q зарегистрирован")
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if msg.message == 0x0312:  # WM_HOTKEY
+                touch()
+                threading.Thread(target=focus_or_open_window, daemon=True).start()
+    except Exception:
+        log("Ошибка хоткея:\n" + traceback.format_exc())
+
+
+
+def load_brand_icon():
+    """Иконка трея в фирменном цвете Qwen (#615CED). Создаётся один раз рядом с приложением."""
+    path = os.path.join(BASE_DIR, "qwen_app.ico")
+    if not os.path.exists(path):
+        path = os.path.join(BASE_DIR, "qwen_tray.ico")
+    try:
+        if not os.path.exists(path):
+            from PIL import Image, ImageDraw, ImageFont
+            size = 64
+            img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            d.rounded_rectangle((0, 0, size - 1, size - 1), radius=14, fill=(0x61, 0x5C, 0xED, 255))
+            font = None
+            for fp in (r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
+                try:
+                    font = ImageFont.truetype(fp, 44)
+                    break
+                except Exception:
+                    continue
+            if font is None:
+                font = ImageFont.load_default()
+            box = d.textbbox((0, 0), "Q", font=font)
+            w, h = box[2] - box[0], box[3] - box[1]
+            d.text(((size - w) / 2 - box[0], (size - h) / 2 - box[1]), "Q", font=font, fill=(255, 255, 255, 255))
+            img.save(path, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64)])
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                                      ctypes.c_int, ctypes.c_int, wintypes.UINT]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        icon = user32.LoadImageW(None, path, 1, 0, 0, 0x0010 | 0x0040)  # LR_LOADFROMFILE | LR_DEFAULTSIZE
+        return icon
+    except Exception:
+        log("Иконка трея Qwen не создана:\n" + traceback.format_exc())
+        return None
+
+
+def run_tray():
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+        kernel32 = ctypes.windll.kernel32
+
+        WM_TRAY = 0x0400 + 20
+        WM_COMMAND = 0x0111
+        WM_LBUTTONUP = 0x0202
+        WM_LBUTTONDBLCLK = 0x0203
+        WM_RBUTTONUP = 0x0205
+        WM_DESTROY = 0x0002
+        ID_OPEN, ID_SLEEP, ID_EXIT = 1001, 1002, 1003
+
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                        ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uID", wintypes.UINT),
+                        ("uFlags", wintypes.UINT), ("uCallbackMessage", wintypes.UINT), ("hIcon", wintypes.HICON),
+                        ("szTip", wintypes.WCHAR * 128), ("dwState", wintypes.DWORD), ("dwStateMask", wintypes.DWORD),
+                        ("szInfo", wintypes.WCHAR * 256), ("uVersion", wintypes.UINT),
+                        ("szInfoTitle", wintypes.WCHAR * 64), ("dwInfoFlags", wintypes.DWORD),
+                        ("guidItem", ctypes.c_byte * 16), ("hBalloonIcon", wintypes.HICON)]
+
+        user32.DefWindowProcW.restype = LRESULT
+        user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                           ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                           wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+        user32.LoadIconW.restype = wintypes.HICON
+        shell32.ExtractIconW.restype = wintypes.HICON
+
+        def show_menu(hwnd):
+            menu = user32.CreatePopupMenu()
+            user32.AppendMenuW(menu, 0, ID_OPEN, "Открыть Qwen3-4B")
+            user32.AppendMenuW(menu, 0, ID_SLEEP, "Освободить VRAM")
+            user32.AppendMenuW(menu, 0x0800, 0, None)
+            user32.AppendMenuW(menu, 0, ID_EXIT, "Выход")
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            user32.SetForegroundWindow(hwnd)
+            user32.TrackPopupMenu(menu, 0x0002 | 0x0080, pt.x, pt.y, 0, hwnd, None)
+            user32.PostMessageW(hwnd, 0, 0, 0)
+            user32.DestroyMenu(menu)
+
+        nid_holder = {}
+
+        def wndproc(hwnd, msg, wparam, lparam):
+            if msg == WM_TRAY:
+                ev = lparam & 0xFFFF
+                if ev in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                    threading.Thread(target=focus_or_open_window, daemon=True).start()
+                elif ev == WM_RBUTTONUP:
+                    show_menu(hwnd)
+                return 0
+            if msg == WM_COMMAND:
+                cmd = wparam & 0xFFFF
+                if cmd == ID_OPEN:
+                    threading.Thread(target=focus_or_open_window, daemon=True).start()
+                elif cmd == ID_SLEEP:
+                    threading.Thread(target=unload_model, daemon=True).start()
+                elif cmd == ID_EXIT:
+                    log("Выход из трея")
+                    nid = nid_holder.get("nid")
+                    if nid is not None:
+                        shell32.Shell_NotifyIconW(2, ctypes.byref(nid))
+                    stop_event.set()
+                    threading.Thread(target=shutdown_later, daemon=True).start()
+                return 0
+            if msg == WM_DESTROY:
+                user32.PostQuitMessage(0)
+                return 0
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        proc = WNDPROC(wndproc)
+        hinst = kernel32.GetModuleHandleW(None)
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = proc
+        wc.hInstance = hinst
+        wc.lpszClassName = "QwenChatTrayWindow"
+        if not user32.RegisterClassW(ctypes.byref(wc)):
+            log("Трей: RegisterClassW не удался")
+        hwnd = user32.CreateWindowExW(0, "QwenChatTrayWindow", "Qwen3-4B tray", 0, 0, 0, 0, 0,
+                                      wintypes.HWND(-3), None, hinst, None)  # HWND_MESSAGE
+        if not hwnd:
+            log("Трей: не удалось создать окно")
+            return
+        icon = load_brand_icon()
+        if not icon:
+            icon = shell32.ExtractIconW(hinst, sys.executable, 0)
+        if not icon or icon == 1:
+            icon = user32.LoadIconW(None, ctypes.c_wchar_p(32512))  # IDI_APPLICATION
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = hwnd
+        nid.uID = 1
+        nid.uFlags = 1 | 2 | 4
+        nid.uCallbackMessage = WM_TRAY
+        nid.hIcon = icon
+        nid.szTip = "Qwen3-4B Chat — Ctrl+Alt+Q открыть"
+        nid_holder["nid"] = nid
+        nid_holder["proc"] = proc
+        if shell32.Shell_NotifyIconW(0, ctypes.byref(nid)):
+            log("Иконка в трее добавлена")
+        else:
+            log("Трей: Shell_NotifyIconW не удался")
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+    except Exception:
+        log("Ошибка трея:\n" + traceback.format_exc())
+
+
+def main():
+    global PORT
+    args = sys.argv[1:]
+    no_browser = "--no-browser" in args
+    env_port = (os.environ.get("QWEN_PORT") or "").strip()
+    if env_port:
+        try:
+            PORT = int(env_port)
+        except Exception:
+            pass
+    if "--port" in args:
+        try:
+            PORT = int(args[args.index("--port") + 1])
+        except Exception:
+            pass
+
+    if sys.stdout is None or sys.stderr is None:
+        try:
+            f = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
+            sys.stdout = f
+            sys.stderr = f
+        except Exception:
+            pass
+
+    mutex_busy = False
+    if os.name == "nt":
+        try:
+            import ctypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.CreateMutexW.restype = ctypes.c_void_p
+            handle = k32.CreateMutexW(None, False, "Local\\Qwen3-4B-Chat-%d" % PORT)
+            globals()["_mutex_handle"] = handle
+            mutex_busy = ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+        except Exception:
+            mutex_busy = False
+    if mutex_busy:
+        for _ in range(20):
+            if probe_existing():
+                break
+            time.sleep(0.25)
+        log("Приложение уже запущено — открываю окно")
+        if not no_browser:
+            focus_or_open_window()
+        return
+
+    try:
+        srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError:
+        if probe_existing():
+            log("Приложение уже запущено — открываю окно")
+            if not no_browser:
+                open_app_window()
+            return
+        log(f"Порт {PORT} занят другой программой")
+        return
+    srv.daemon_threads = True
+    server_ref["server"] = srv
+
+    global NO_TRAY
+    NO_TRAY = "--no-tray" in args
+    load_store()
+    info = apply_selected_model()
+    log(f"Модель по умолчанию: {info['label']} ({info['path']})")
+    threading.Thread(target=load_model, daemon=True).start()
+    threading.Thread(target=idle_watcher, daemon=True).start()
+    if os.name == "nt" and not NO_TRAY:
+        threading.Thread(target=run_tray, daemon=True).start()
+        threading.Thread(target=run_hotkey, daemon=True).start()
+    log(f"Сервер запущен: http://{HOST}:{PORT}/")
+
+    if not no_browser:
+        threading.Thread(target=open_app_window, daemon=True).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        log("Критическая ошибка:\n" + traceback.format_exc())

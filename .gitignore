@@ -1,0 +1,15 @@
+models/
+model-src/
+chats.json
+*.log
+__pycache__/
+.venv/
+venv/
+*.bak
+*.tmp
+*.safetensors
+*.bin
+*.gguf
+*.pt
+*.pth
+.env
