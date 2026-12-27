@@ -24,6 +24,8 @@ import webbrowser
 import urllib.request
 import urllib.error
 import shutil
+import platform
+import signal
 import atexit
 import html as _html
 import re
@@ -31,7 +33,7 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, quote_plus, parse_qs, unquote
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 GITHUB_REPO = "spirinda555-ctrl/qwen3-desktop-chat"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HERETIC_MODEL_PATH = os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507-heretic")
@@ -80,17 +82,34 @@ def find_llama_server():
     exe = "llama-server.exe" if os.name == "nt" else "llama-server"
     candidates = []
     if env:
-        candidates.append(env)
+        expanded = os.path.expanduser(env)
+        candidates.append(expanded)
+        found_env = shutil.which(env)
+        if found_env:
+            candidates.append(found_env)
+    local = os.path.join(BASE_DIR, "llama-bin")
     candidates.extend([
-        os.path.join(BASE_DIR, "llama-bin", exe),
-        os.path.join(BASE_DIR, "llama-bin", "llama-server"),
+        os.path.join(local, exe),
+        os.path.join(local, "bin", exe),
         os.path.join(BASE_DIR, exe),
     ])
+    if os.name != "nt" and os.path.isdir(local):
+        import glob
+        candidates.extend(sorted(glob.glob(os.path.join(glob.escape(local), "*", exe)), reverse=True))
+        candidates.extend(sorted(glob.glob(os.path.join(glob.escape(local), "*", "bin", exe)), reverse=True))
     for c in candidates:
-        if c and os.path.isfile(c):
+        if c and os.path.isfile(c) and (os.name == "nt" or os.access(c, os.X_OK)):
             return os.path.abspath(c)
-    found = shutil.which("llama-server") or shutil.which("llama-server.exe")
-    return os.path.abspath(found) if found else None
+    found = shutil.which("llama-server")
+    if not found and os.name == "nt":
+        found = shutil.which("llama-server.exe")
+    if found:
+        return os.path.abspath(found)
+    if sys.platform == "darwin":
+        for c in ("/opt/homebrew/bin/llama-server", "/usr/local/bin/llama-server"):
+            if os.path.isfile(c) and os.access(c, os.X_OK):
+                return c
+    return None
 
 
 def _is_gguf_file(path):
@@ -305,6 +324,9 @@ def _get_ram_gb():
             st.dwLength = ctypes.sizeof(st)
             ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
             return round(st.ullTotalPhys / (1024 ** 3), 1)
+        elif sys.platform == "darwin":
+            out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], stderr=subprocess.DEVNULL, timeout=3)
+            return round(int(out.strip()) / (1024 ** 3), 1)
         elif os.path.isfile("/proc/meminfo"):
             with open("/proc/meminfo", "r", encoding="utf-8") as f:
                 for line in f:
@@ -388,8 +410,172 @@ def get_vram_stats(force=False):
     return dict(res)
 
 
+def _hw_command(cmd, timeout=3):
+    if not shutil.which(cmd[0]):
+        return ""
+    try:
+        return subprocess.check_output(
+            cmd, stderr=subprocess.DEVNULL, timeout=timeout, creationflags=_no_window_flags()
+        ).decode("utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+
+
+def _is_apple_silicon():
+    if sys.platform != "darwin":
+        return False
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        return True
+    # Python may run under Rosetta on an Apple Silicon Mac.
+    return _hw_command(["sysctl", "-n", "hw.optional.arm64"]) == "1"
+
+
+def _gpu_vendor(name):
+    low = (name or "").lower()
+    if any(x in low for x in ("llvmpipe", "lavapipe", "swiftshader", "software", "softpipe")):
+        return "cpu"
+    if "nvidia" in low:
+        return "nvidia"
+    if any(x in low for x in ("amd", "radeon", "advanced micro devices", "ati technologies")):
+        return "amd"
+    if "intel" in low:
+        return "intel"
+    return "other"
+
+
+def _detect_posix_gpu(hw):
+    ram_mb = int(float(hw.get("ram_total_gb") or 8) * 1024)
+    if sys.platform == "darwin":
+        if _is_apple_silicon():
+            name = _hw_command(["sysctl", "-n", "machdep.cpu.brand_string"]) or "Apple Silicon"
+            # Metal uses unified memory; leave part of RAM for macOS and other applications.
+            budget = int(ram_mb * (0.70 if ram_mb <= 16384 else 0.75))
+            hw.update({
+                "vendor": "apple", "gpu_name": name, "gpu_short": name,
+                "vram_total_mb": budget, "vram_free_mb": budget,
+                "cuda_available": False, "vulkan_candidate": False,
+                "metal": True, "unified_memory": True, "accelerator": "metal",
+            })
+        return
+
+    candidates = []
+
+    def add(name, vendor=None, vram=0, integrated=False):
+        name = (name or "").strip()
+        vendor = vendor or _gpu_vendor(name)
+        if not name or vendor == "cpu":
+            return
+        candidates.append({"name": name, "vendor": vendor, "vram": max(0, int(vram or 0)),
+                           "integrated": integrated})
+
+    summary = _hw_command(["vulkaninfo", "--summary"])
+    if summary:
+        for block in re.split(r"(?m)^\s*GPU\d+\s*:", summary)[1:]:
+            nm = re.search(r"(?m)^\s*deviceName\s*=\s*(.+)$", block)
+            typ = re.search(r"(?m)^\s*deviceType\s*=\s*(.+)$", block)
+            vid = re.search(r"(?m)^\s*vendorID\s*=\s*(0x[0-9a-fA-F]+|\d+)", block)
+            if not nm:
+                continue
+            kind = typ.group(1).strip() if typ else ""
+            if "CPU" in kind:
+                continue
+            vendor = _gpu_vendor(nm.group(1))
+            if vid and vendor == "other":
+                try:
+                    vendor = {0x10DE: "nvidia", 0x1002: "amd", 0x8086: "intel"}.get(int(vid.group(1), 0), "other")
+                except ValueError:
+                    pass
+            add(nm.group(1), vendor, integrated="INTEGRATED" in kind)
+
+    drm = "/sys/class/drm"
+    if os.path.isdir(drm):
+        try:
+            cards = sorted(os.listdir(drm))
+        except OSError:
+            cards = []
+        for card in cards:
+            if not re.fullmatch(r"card\d+", card):
+                continue
+            dev = os.path.join(drm, card, "device")
+            try:
+                with open(os.path.join(dev, "vendor"), encoding="utf-8") as f:
+                    vid = f.read().strip().lower()
+            except OSError:
+                continue
+            vendor = {"0x1002": "amd", "0x8086": "intel", "0x10de": "nvidia"}.get(vid)
+            if not vendor:
+                continue
+            vram = 0
+            try:
+                with open(os.path.join(dev, "mem_info_vram_total"), encoding="utf-8") as f:
+                    vram = int(f.read().strip()) // (1024 ** 2)
+            except (OSError, ValueError):
+                pass
+            default = {"amd": "AMD Radeon GPU", "intel": "Intel GPU", "nvidia": "NVIDIA GPU"}[vendor]
+            existing = next((c for c in candidates if c["vendor"] == vendor), None)
+            if existing:
+                existing["vram"] = max(existing["vram"], vram)
+            else:
+                add(default, vendor, vram, integrated=vendor == "intel")
+
+    if not candidates:
+        pci = _hw_command(["lspci"])
+        for line in pci.splitlines():
+            if re.search(r"VGA compatible controller|3D controller|Display controller", line, re.I):
+                name = line.split(": ", 1)[-1].strip()
+                vendor = _gpu_vendor(name)
+                if vendor in ("amd", "intel", "nvidia"):
+                    add(name, vendor, integrated=vendor == "intel")
+
+    if not candidates and os.path.isdir("/dev/dri"):
+        # A render device alone does not identify a GPU; only use it if its sysfs vendor is known.
+        try:
+            devices = sorted(os.listdir("/dev/dri"))
+        except OSError:
+            devices = []
+        for device in devices:
+            if not device.startswith("renderD"):
+                continue
+            try:
+                with open(os.path.join("/sys/class/drm", device, "device", "vendor"), encoding="utf-8") as f:
+                    vid = f.read().strip().lower()
+            except OSError:
+                continue
+            vendor = {"0x1002": "amd", "0x8086": "intel", "0x10de": "nvidia"}.get(vid)
+            if vendor:
+                add({"amd": "AMD Radeon GPU", "intel": "Intel GPU", "nvidia": "NVIDIA GPU"}[vendor],
+                    vendor, integrated=vendor == "intel")
+
+    if not candidates:
+        hw["accelerator"] = "cpu"
+        return
+
+    def score(c):
+        return (0 if c["integrated"] else 1, c["vram"],
+                {"nvidia": 3, "amd": 2, "intel": 1}.get(c["vendor"], 0))
+
+    best = max(candidates, key=score)
+    vram = best["vram"]
+    shared = False
+    if not vram:
+        # Integrated GPUs and devices without a reported memory size use a conservative shared budget.
+        vram = min(4096, ram_mb // 3)
+        shared = True
+    hw.update({
+        "vendor": best["vendor"],
+        "gpu_name": best["name"],
+        "gpu_short": _short_gpu_name(best["name"]),
+        "vram_total_mb": vram,
+        "vram_free_mb": vram,
+        "cuda_available": False,
+        "vulkan_candidate": True,
+        "unified_memory": shared or best["integrated"],
+        "accelerator": "vulkan",
+    })
+
+
 def detect_hardware(force=False):
-    """Определяет GPU (NVIDIA / AMD / Intel / CPU), VRAM, RAM и потоки CPU."""
+    """Определяет GPU (NVIDIA / Apple / AMD / Intel / CPU), VRAM, RAM и потоки CPU."""
     with _hw_lock:
         if not force and _hw_cache["data"] is not None:
             return dict(_hw_cache["data"])
@@ -476,28 +662,10 @@ def detect_hardware(force=False):
             except Exception:
                 pass
         elif hw["vendor"] == "cpu" and os.name != "nt":
-            # Linux sysfs проверка AMD / Intel GPU
             try:
-                drm = "/sys/class/drm"
-                if os.path.isdir(drm):
-                    for card in sorted(os.listdir(drm)):
-                        vf = os.path.join(drm, card, "device", "vendor")
-                        if not os.path.isfile(vf):
-                            continue
-                        vid = open(vf).read().strip().lower()
-                        if vid == "0x1002":  # AMD
-                            vram_mb = 0
-                            tf = os.path.join(drm, card, "device", "mem_info_vram_total")
-                            if os.path.isfile(tf):
-                                vram_mb = int(int(open(tf).read().strip()) / (1024 ** 2))
-                            hw.update({"vendor": "amd", "gpu_name": "AMD Radeon GPU", "gpu_short": "AMD Radeon",
-                                       "vram_total_mb": vram_mb, "vram_free_mb": vram_mb, "vulkan_candidate": True})
-                            break
-                        elif vid == "0x8086":  # Intel
-                            hw.update({"vendor": "intel", "gpu_name": "Intel GPU", "gpu_short": "Intel GPU",
-                                       "vram_total_mb": 2048, "vram_free_mb": 2048, "vulkan_candidate": True})
+                _detect_posix_gpu(hw)
             except Exception:
-                pass
+                log("Не удалось определить видеокарту:\n" + traceback.format_exc())
         _hw_cache["data"] = hw
         _hw_cache["ts"] = time.time()
         return dict(hw)
@@ -512,10 +680,24 @@ def compute_auto_profile(hw, backend="llamacpp", override="auto"):
     threads = max(2, min(cpu_threads - 1, max(4, cpu_threads // 2)))
     cc = (hw or {}).get("compute_cap")
     has_cuda = bool((hw or {}).get("cuda_available")) and vendor == "nvidia"
-    has_gpu = vendor in ("nvidia", "amd", "intel") and vram_gb >= 3.5
+    has_gpu = (vendor in ("nvidia", "amd", "intel") and vram_gb >= 3.5) or (
+        vendor == "other" and bool((hw or {}).get("vulkan_candidate")) and vram_gb >= 3.5)
     ov = (override or "auto").strip().lower()
 
     if backend == "llamacpp":
+        if vendor == "apple" and ov != "cpu":
+            ram_gb = float((hw or {}).get("ram_total_gb") or 8)
+            if ov == "eco":
+                return {"backend": "llamacpp", "mode": "eco", "ngl": 20, "ctx_size": 4096,
+                        "threads": threads, "flash_attn": False, "label": "Экономный (Metal, ngl=20)"}
+            if ram_gb < 6:
+                return {"backend": "llamacpp", "mode": "hybrid", "ngl": 20, "ctx_size": 4096,
+                        "threads": threads, "flash_attn": False, "label": "Гибрид (Metal + CPU, ctx 4K)"}
+            ctx = 16384 if ov == "max" or ram_gb >= 32 else (12288 if ram_gb >= 16 else 8192)
+            if ov == "balanced":
+                ctx = 8192
+            return {"backend": "llamacpp", "mode": "metal", "ngl": 99, "ctx_size": ctx,
+                    "threads": threads, "flash_attn": True, "label": f"Apple Silicon (Metal, ctx {ctx // 1024}K)"}
         if ov == "cpu" or not has_gpu:
             return {
                 "backend": "llamacpp", "mode": "cpu", "ngl": 0, "ctx_size": 4096,
@@ -737,6 +919,110 @@ def chat_summary(c):
             "search": text[:20000].lower()}
 
 
+def _search_message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return " ".join(parts)
+    return ""
+
+
+def _search_find(text, query):
+    """Case-insensitive literal search that preserves offsets in the original Unicode text."""
+    if not query:
+        return None
+    low = text.lower()
+    q = query.lower()
+    if len(low) == len(text):
+        pos = low.find(q)
+        if pos >= 0:
+            return pos, pos + len(q)
+    m = re.search(re.escape(query), text, re.IGNORECASE)
+    if m:
+        return m.start(), m.end()
+    folded = text.casefold()
+    fq = query.casefold()
+    pos = folded.find(fq)
+    if pos >= 0:
+        # Map folded offsets back to the original string (for example, ß -> ss).
+        mapping = []
+        for i, ch in enumerate(text):
+            mapping.extend([i] * len(ch.casefold()))
+        if mapping:
+            return mapping[pos], mapping[min(len(mapping) - 1, pos + len(fq) - 1)] + 1
+    return None
+
+
+def search_chats(query, limit=100):
+    query = " ".join(str(query or "").split())[:500]
+    results = []
+    total = 0
+
+    def snippet(text, match):
+        if not match:
+            return text[:160] + ("…" if len(text) > 160 else "")
+        start, end = match
+        left = max(0, start - 60)
+        right = min(len(text), max(end + 100, left + 160))
+        return ("…" if left else "") + text[left:right].strip() + ("…" if right < len(text) else "")
+
+    with store_lock:
+        chats = sorted(store.get("chats", []), key=lambda c: str(c.get("updated") or c.get("created") or ""), reverse=True)
+        for c in chats:
+            title = " ".join(str(c.get("title") or "Новый чат").split())
+            updated = c.get("updated") or c.get("created") or ""
+            messages = c.get("messages") or []
+            if not query:
+                total += 1
+                if len(results) < limit:
+                    results.append({
+                        "chat_id": c["id"], "title": title, "match_type": "recent",
+                        "message_index": None, "message_id": None, "role": None,
+                        "snippet": "", "time": updated, "updated": updated,
+                    })
+                continue
+            tm = _search_find(title, query)
+            if tm:
+                total += 1
+                if len(results) < limit:
+                    first = ""
+                    for m in messages:
+                        if isinstance(m, dict):
+                            first = " ".join(_search_message_text(m.get("content")).split())
+                            if first:
+                                break
+                    results.append({
+                        "chat_id": c["id"], "title": title, "match_type": "title",
+                        "message_index": None, "message_id": None, "role": None,
+                        "snippet": snippet(first, None), "time": updated, "updated": updated,
+                    })
+            for idx, m in enumerate(messages):
+                if not isinstance(m, dict):
+                    continue
+                text = " ".join(_search_message_text(m.get("content")).split())
+                match = _search_find(text, query)
+                if not match:
+                    continue
+                total += 1
+                if len(results) < limit:
+                    results.append({
+                        "chat_id": c["id"], "title": title, "match_type": "message",
+                        "message_index": idx, "message_id": m.get("id"), "role": m.get("role"),
+                        "snippet": snippet(text, match),
+                        "time": m.get("ts") or m.get("created") or updated, "updated": updated,
+                    })
+    # Title matches first; sorting is stable and preserves recency within each group.
+    if query:
+        results.sort(key=lambda r: 0 if r["match_type"] == "title" else 1)
+    return {"ok": True, "query": query, "results": results, "total": total, "truncated": total > len(results)}
+
+
 def make_title(text):
     t = " ".join((text or "").split())
     if not t:
@@ -828,11 +1114,27 @@ def _start_llama_once(llama_bin, model_path, prof, timeout=90, mmproj_path=None)
         cmd.extend(["-fa", "on"])
     log("Запуск llama-server: " + " ".join(cmd))
     err_lines = []
+    launch_opts = {}
+    if os.name != "nt":
+        local_root = os.path.realpath(os.path.join(BASE_DIR, "llama-bin"))
+        binary_dir = os.path.dirname(os.path.realpath(llama_bin))
+        if binary_dir == local_root or binary_dir.startswith(local_root + os.sep):
+            env = dict(os.environ)
+            key = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+            dirs = [binary_dir]
+            parent_lib = os.path.join(os.path.dirname(binary_dir), "lib")
+            if os.path.isdir(parent_lib):
+                dirs.append(parent_lib)
+            if env.get(key):
+                dirs.append(env[key])
+            env[key] = os.pathsep.join(dirs)
+            launch_opts["env"] = env
     p = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         creationflags=_no_window_flags(),
+        **launch_opts,
     )
     llama_proc = p
 
@@ -4174,6 +4476,24 @@ server_ref = {"server": None}
 
 def open_app_window():
     url = f"http://{HOST}:{PORT}/"
+    if os.name != "nt":
+        if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            log(f"Графическая сессия не обнаружена. Откройте в браузере: {url}")
+            return
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif shutil.which("xdg-open"):
+                subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                webbrowser.open(url)
+            log("Открыт браузер по умолчанию")
+        except Exception:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                log(f"Не удалось открыть браузер. Откройте вручную: {url}")
+        return
     candidates = [
         os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
         os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
@@ -4534,7 +4854,7 @@ def delete_local_model_file(filename):
 # ---------------------------------------------------------------- auto-updater (GitHub Releases)
 _ALLOWED_UPDATE_ROOT_FILES = {
     "qwen_app.py", "qwen_ui.html", "setup.bat", "run-chat-app.bat",
-    "launch_qwen_app.vbs", "requirements.txt", "README.md", "README.ru.md", "LICENSE", "qwen_app.ico",
+    "launch_qwen_app.vbs", "setup.sh", "run.sh", "requirements.txt", "README.md", "README.ru.md", "LICENSE", "qwen_app.ico",
 }
 
 
@@ -4640,6 +4960,8 @@ def apply_github_update(zip_url=""):
                 tmp = dst + ".tmp"
                 with open(tmp, "wb") as f:
                     f.write(content)
+                if os.name != "nt" and rel in ("setup.sh", "run.sh"):
+                    os.chmod(tmp, 0o755)
                 os.replace(tmp, dst)
                 updated.append(rel)
     except Exception as e:
@@ -4657,7 +4979,8 @@ def _restart_app_async():
         try:
             waiter = "import os, sys, time, subprocess\npid = int(sys.argv[1])\nif os.name == 'nt':\n    import ctypes\n    k = ctypes.WinDLL('kernel32', use_last_error=True)\n    k.OpenProcess.restype = ctypes.c_void_p\n    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]\n    k.CloseHandle.argtypes = [ctypes.c_void_p]\n    h = k.OpenProcess(0x00100000, False, pid)\n    if h:\n        k.WaitForSingleObject(h, 30000)\n        k.CloseHandle(h)\nelse:\n    for _ in range(300):\n        try:\n            os.kill(pid, 0)\n        except OSError:\n            break\n        time.sleep(0.1)\ntime.sleep(0.3)\nflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0\nsubprocess.Popen([sys.executable] + sys.argv[2:], cwd=os.path.dirname(os.path.abspath(sys.argv[2])), creationflags=flags)"
             subprocess.Popen([sys.executable, "-c", waiter, str(os.getpid()), os.path.abspath(__file__)] + sys.argv[1:],
-                             cwd=BASE_DIR, creationflags=_no_window_flags())
+                             cwd=BASE_DIR, creationflags=_no_window_flags(),
+                             **({"start_new_session": True} if os.name != "nt" else {}))
         except Exception as e:
             log(f"Ошибка перезапуска: {e}")
         shutdown_later()
@@ -5927,6 +6250,11 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
                 chats = sorted(store["chats"], key=lambda c: c.get("updated", ""), reverse=True)
                 self._send(200, {"chats": [chat_summary(c) for c in chats]})
             return
+        if path == "/api/chats/search":
+            params = parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            query = (params.get("q") or [""])[0]
+            self._send(200, search_chats(query))
+            return
         if path.startswith("/api/chats/"):
             cid = path[len("/api/chats/"):]
             with store_lock:
@@ -6854,6 +7182,38 @@ def run_tray():
         log("Ошибка трея:\n" + traceback.format_exc())
 
 
+def run_posix_tray():
+    """Optional tray for Linux desktops and macOS. Headless systems need no tray."""
+    if os.name == "nt":
+        return
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    # macOS requires GUI event loops on the main thread; keep the default browser-only mode there.
+    if sys.platform == "darwin":
+        return
+    try:
+        import pystray
+        from PIL import Image, ImageDraw
+        icon_path = os.path.join(BASE_DIR, "qwen_app.ico")
+        if os.path.isfile(icon_path):
+            image = Image.open(icon_path).convert("RGBA")
+        else:
+            image = Image.new("RGBA", (64, 64), (97, 92, 237, 255))
+            ImageDraw.Draw(image).text((24, 24), "Q", fill="white")
+
+        def quit_app(icon, item):
+            icon.stop()
+            threading.Thread(target=shutdown_later, daemon=True).start()
+
+        menu = pystray.Menu(
+            pystray.MenuItem("Open Qwen3-4B Chat", lambda icon, item: focus_or_open_window(), default=True),
+            pystray.MenuItem("Quit", quit_app),
+        )
+        pystray.Icon("qwen3-desktop-chat", image, "Qwen3-4B Chat", menu).run()
+    except (Exception, SystemExit) as e:
+        log(f"Системный трей недоступен, приложение продолжает работать в браузере: {e}")
+
+
 def main():
     global PORT
     args = sys.argv[1:]
@@ -6927,14 +7287,34 @@ def main():
     if os.name == "nt" and not NO_TRAY:
         threading.Thread(target=run_tray, daemon=True).start()
         threading.Thread(target=run_hotkey, daemon=True).start()
+    elif os.name != "nt" and not NO_TRAY and os.environ.get("QWEN_TRAY") == "1":
+        threading.Thread(target=run_posix_tray, daemon=True).start()
     log(f"Сервер запущен: http://{HOST}:{PORT}/")
 
     if not no_browser:
         threading.Thread(target=open_app_window, daemon=True).start()
+    previous_handlers = {}
+    if os.name != "nt":
+        def handle_signal(signum, frame):
+            raise KeyboardInterrupt()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            try:
+                previous_handlers[sig] = signal.signal(sig, handle_signal)
+            except (ValueError, OSError):
+                pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        if os.name != "nt":
+            _stop_llama_server()
+            srv.server_close()
+            for sig, handler in previous_handlers.items():
+                try:
+                    signal.signal(sig, handler)
+                except (ValueError, OSError):
+                    pass
 
 
 if __name__ == "__main__":

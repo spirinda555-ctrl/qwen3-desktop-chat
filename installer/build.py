@@ -2,17 +2,18 @@
 """Build the Windows installer and portable ZIP from an explicit list of public files."""
 import argparse
 import shutil
+import stat
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 ROOT_FILES = [
     ".gitignore", "LICENSE", "README.md", "README.ru.md",
     "launch_qwen_app.vbs", "qwen_app.ico", "qwen_app.py", "qwen_ui.html",
-    "requirements.txt", "run-chat-app.bat", "setup.bat",
+    "requirements.txt", "run-chat-app.bat", "setup.bat", "setup.sh", "run.sh",
 ]
 
 def public_files():
@@ -44,7 +45,13 @@ def main():
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             for f in files:
                 rel = f.relative_to(ROOT).as_posix()
-                z.write(stage / rel, f"qwen3-desktop-chat-v{VERSION}/{rel}")
+                src = stage / rel
+                info = zipfile.ZipInfo.from_file(src, f"qwen3-desktop-chat-v{VERSION}/{rel}")
+                info.create_system = 3  # Unix permissions are also written when building on Windows.
+                mode = 0o755 if rel in ("setup.sh", "run.sh") else 0o644
+                info.external_attr = (stat.S_IFREG | mode) << 16
+                info.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(info, src.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
         makensis = shutil.which("makensis")
         if not makensis:
             raise SystemExit("makensis not found. Install NSIS.")

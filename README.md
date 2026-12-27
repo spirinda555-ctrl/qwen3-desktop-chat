@@ -6,10 +6,10 @@
 
 **A lightweight local AI chat for your PC. Runs Qwen3 and other GGUF models offline, with no Docker and no API keys.**
 
-[![v1.2.0](https://img.shields.io/badge/release-v1.2.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.2.0)
+[![v1.3.0](https://img.shields.io/badge/release-v1.3.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.3.0)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows&logoColor=white)](#quick-start-windows)
-[![CUDA / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#hardware-adaptation)
+![Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4.svg)
+[![CUDA / Metal / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Metal%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#hardware-adaptation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 <img src="docs/demo.gif" alt="Qwen3 Desktop Chat streaming code, previewing HTML, showing VRAM usage and opening the model manager" width="960">
@@ -31,13 +31,34 @@ Qwen3 Desktop Chat puts a fast **llama.cpp (GGUF)** engine, document search, web
 | Offline Piper speech | **Yes**, Russian and English on CPU | Available through extensions | Available through TTS configuration |
 | Vision | **Yes**, Qwen2.5-VL with automatic mmproj pairing | Yes, with vision models | Yes, with vision models |
 
+## Quick start (Linux / macOS)
+
+Supports Linux (x86_64 and arm64) and macOS (Apple Silicon with Metal; Intel Macs can use Homebrew). **Python 3.11+ is required.**
+
+Download and extract **[qwen3-desktop-chat-v1.3.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-v1.3.0.zip)**, or clone the repository:
+
+~~~bash
+git clone https://github.com/spirinda555-ctrl/qwen3-desktop-chat.git
+cd qwen3-desktop-chat
+./setup.sh && ./run.sh
+~~~
+
+Setup creates a virtual environment, installs the dependencies, downloads a llama.cpp build for NVIDIA CUDA, Apple Metal, Vulkan or CPU, and downloads the default model (about 2.5 GB). If the extracted scripts are not executable, run chmod +x setup.sh run.sh first.
+
+- ./setup.sh --detect-only — show the detected platform and acceleration.
+- ./setup.sh --with-transformers — also install PyTorch and Transformers.
+- QWEN_BACKEND=cpu ./setup.sh — force a Linux backend (cpu, cuda or vulkan).
+- ./run.sh --no-browser — start without opening a browser.
+- On macOS, if the prebuilt engine cannot be installed, run brew install llama.cpp and repeat setup.
+- On Linux, an optional tray is available with QWEN_TRAY=1 if pystray is installed and a graphical session is running.
+
 ## Quick start (Windows)
 
 **Python 3.11+ is required.** During Python installation, enable **Add Python to PATH**.
 
 ### Option 1: Windows installer
 
-1. Download **[qwen3-desktop-chat-setup-v1.2.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.2.0/qwen3-desktop-chat-setup-v1.2.0.exe)**.
+1. Download **[qwen3-desktop-chat-setup-v1.3.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-setup-v1.3.0.exe)**.
 2. Run it. The app installs for the current user into %LOCALAPPDATA%\Qwen3-Desktop-Chat and does not require administrator rights.
 3. Leave **Run initial setup now** checked on the last page. Setup detects your GPU, downloads the matching llama.cpp build and downloads Qwen3-4B-Instruct-2507-Q4_K_M.gguf (about 2.5 GB).
 4. Launch **Qwen3-4B Chat** from the desktop or Start menu.
@@ -46,11 +67,11 @@ The installer is not code-signed, so Windows SmartScreen may show a warning.
 
 ### Option 2: ZIP archive
 
-1. Download and extract **[qwen3-desktop-chat-v1.2.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.2.0/qwen3-desktop-chat-v1.2.0.zip)**.
+1. Download and extract **[qwen3-desktop-chat-v1.3.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-v1.3.0.zip)**.
 2. Run **setup.bat**.
 3. Launch the app from the **Qwen3-4B Chat** shortcut or **run-chat-app.bat**.
 
-### Manual start (Windows / Linux)
+### Manual start (Windows / Linux / macOS)
 
 Place a GGUF model in models/ and install llama-server in llama-bin/ or add it to PATH.
 
@@ -62,9 +83,11 @@ python -m venv .venv
 python qwen_app.py
 ~~~
 
-On Linux, use .venv/bin/pip and .venv/bin/python. PyTorch and Transformers are only needed for the optional Transformers engine; setup.bat installs Pillow and faster-whisper for the default GGUF engine.
+On Linux and macOS, use .venv/bin/pip and .venv/bin/python. PyTorch and Transformers are only needed for the optional Transformers engine; setup.bat installs Pillow and faster-whisper for the default GGUF engine.
 
 ## Features
+
+- **Search all chats:** press **Ctrl+K** (**⌘K** on macOS) to search chat titles and messages across all conversations and projects. Use the arrow keys and **Enter** to jump to the matching message.
 
 - **Two engines:** fast llama.cpp for GGUF models and optional Hugging Face Transformers with automatic precision selection (4-bit NF4, 8-bit, bf16, fp16 or CPU).
 - **Automatic hardware setup:** detects the GPU, VRAM, RAM and CPU, selects GPU layers and context size, and falls back to a hybrid GPU+CPU mode or CPU if memory is insufficient. A live VRAM indicator warns when video memory is running low.
@@ -80,7 +103,7 @@ On Linux, use .venv/bin/pip and .venv/bin/python. PyTorch and Transformers are o
 - **Markdown export:** save a conversation with its date, model, questions and answers as a .md file.
 - **OpenAI-compatible API:** connect VS Code, Obsidian and other local clients.
 - **One-click updates:** checks GitHub Releases and updates the app while preserving chats, projects and models.
-- **17 built-in skills**, system tray and the **Ctrl+Alt+Q** hotkey.
+- **17 built-in skills**, plus a system tray and the **Ctrl+Alt+Q** hotkey on Windows.
 
 ## OpenAI-compatible API
 
@@ -111,6 +134,7 @@ Actual speed depends on context length, drivers and hardware.
 | GPU, 8–11 GB VRAM | -ngl 99, context 12288, Flash Attention | 4-bit NF4 (bf16 / fp16) |
 | GPU, 6–7 GB VRAM (e.g. RTX 4050) | -ngl 99, context 8192, Flash Attention | 4-bit NF4 (bf16 / fp16) |
 | GPU, 4–5 GB VRAM (e.g. GTX 1650) | -ngl 28 (hybrid GPU+CPU), context 4096 | 4-bit NF4 fp16 |
+| Apple Silicon (Metal) | -ngl 99 with 6 GB RAM or more; context depends on unified memory | CPU float32 |
 | < 4 GB VRAM or CPU only | -ngl 0, context 4096, multithreaded CPU | CPU float32 |
 
 ## Environment variables
