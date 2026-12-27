@@ -6,7 +6,7 @@
 
 **A lightweight local AI chat for your PC. Runs Qwen3 and other GGUF models offline, with no Docker and no API keys.**
 
-[![v1.1.0](https://img.shields.io/badge/release-v1.1.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.1.0)
+[![v1.2.0](https://img.shields.io/badge/release-v1.2.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.2.0)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows&logoColor=white)](#quick-start-windows)
 [![CUDA / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#hardware-adaptation)
@@ -37,7 +37,7 @@ Qwen3 Desktop Chat puts a fast **llama.cpp (GGUF)** engine, document search, web
 
 ### Option 1: Windows installer
 
-1. Download **[qwen3-desktop-chat-setup-v1.1.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.1.0/qwen3-desktop-chat-setup-v1.1.0.exe)**.
+1. Download **[qwen3-desktop-chat-setup-v1.2.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.2.0/qwen3-desktop-chat-setup-v1.2.0.exe)**.
 2. Run it. The app installs for the current user into %LOCALAPPDATA%\Qwen3-Desktop-Chat and does not require administrator rights.
 3. Leave **Run initial setup now** checked on the last page. Setup detects your GPU, downloads the matching llama.cpp build and downloads Qwen3-4B-Instruct-2507-Q4_K_M.gguf (about 2.5 GB).
 4. Launch **Qwen3-4B Chat** from the desktop or Start menu.
@@ -46,7 +46,7 @@ The installer is not code-signed, so Windows SmartScreen may show a warning.
 
 ### Option 2: ZIP archive
 
-1. Download and extract **[qwen3-desktop-chat-v1.1.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.1.0/qwen3-desktop-chat-v1.1.0.zip)**.
+1. Download and extract **[qwen3-desktop-chat-v1.2.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.2.0/qwen3-desktop-chat-v1.2.0.zip)**.
 2. Run **setup.bat**.
 3. Launch the app from the **Qwen3-4B Chat** shortcut or **run-chat-app.bat**.
 
@@ -62,7 +62,7 @@ python -m venv .venv
 python qwen_app.py
 ~~~
 
-On Linux, use .venv/bin/pip and .venv/bin/python. PyTorch and Transformers are only needed for the optional Transformers engine; setup.bat installs just Pillow for the default GGUF engine.
+On Linux, use .venv/bin/pip and .venv/bin/python. PyTorch and Transformers are only needed for the optional Transformers engine; setup.bat installs Pillow and faster-whisper for the default GGUF engine.
 
 ## Features
 
@@ -73,7 +73,11 @@ On Linux, use .venv/bin/pip and .venv/bin/python. PyTorch and Transformers are o
 - **Web search:** optional search without an API key, with clickable sources.
 - **Projects and files:** attach documents to projects and retrieve relevant passages with BM25. Supports DOCX, XLSX, PPTX, PDF, ZIP, CSV, code and images.
 - **Code highlighting and preview:** offline syntax highlighting and live previews for HTML, SVG and Mermaid.
-- **Offline speech:** Piper reads answers in Russian or English, detects the language automatically and uses no VRAM. The engine and each voice (about 63 MB) are downloaded on first use. If Piper is unavailable, the app falls back to browser speech. Voice input is also supported.
+- **Offline speech:** Piper reads answers in Russian or English, detects the language automatically and uses no VRAM. The engine and each voice (about 63 MB) are downloaded on first use. If Piper is unavailable, the app falls back to browser speech.
+- **English and Russian interface:** switch instantly with the **EN / RU** buttons in the header or in Settings. The initial language follows your browser language.
+- **Offline voice input:** faster-whisper (base, int8) recognizes Russian and English on the CPU and uses no VRAM. setup.bat installs faster-whisper; the model (about 148 MB) is downloaded to models/stt/ on first use. If faster-whisper is unavailable, voice input falls back to browser speech recognition.
+- **Generation settings:** set a custom system prompt and adjust the temperature from 0.0 to 1.5, or reset it to the default. Works with both engines.
+- **Markdown export:** save a conversation with its date, model, questions and answers as a .md file.
 - **OpenAI-compatible API:** connect VS Code, Obsidian and other local clients.
 - **One-click updates:** checks GitHub Releases and updates the app while preserving chats, projects and models.
 - **17 built-in skills**, system tray and the **Ctrl+Alt+Q** hotkey.
@@ -111,6 +115,7 @@ Actual speed depends on context length, drivers and hardware.
 
 ## Environment variables
 
+- QWEN_STT_MODEL — offline speech recognition model: base (default) or tiny.
 - QWEN_PORT — local server port (default 7860; llama-server uses the next port).
 - QWEN_MODELS_DIR — additional folder containing GGUF files or Hugging Face models.
 - QWEN_LLAMA_SERVER — explicit path to the llama-server binary.

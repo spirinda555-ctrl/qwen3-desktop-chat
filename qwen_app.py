@@ -31,7 +31,7 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, quote_plus, parse_qs, unquote
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "spirinda555-ctrl/qwen3-desktop-chat"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HERETIC_MODEL_PATH = os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507-heretic")
@@ -663,7 +663,10 @@ def save_store():
         tmp = CHATS_FILE + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(store, f, ensure_ascii=False, indent=2)
+                clean = dict(store)
+                clean["chats"] = [{k: v for k, v in c.items() if k not in ("_request_system_prompt", "_request_ui_lang")}
+                                  for c in store.get("chats", [])]
+                json.dump(clean, f, ensure_ascii=False, indent=2)
             os.replace(tmp, CHATS_FILE)
         except Exception as e:
             log(f"Не удалось сохранить chats.json: {e}")
@@ -702,6 +705,8 @@ def sanitize_settings(s):
     mid = s.get("model_id", "auto")
     out["model_id"] = mid if isinstance(mid, str) and mid.strip() else "auto"
     out["model_id"] = out["model_id"].strip()[:120]
+    if isinstance(s.get("temperature_auto"), bool):
+        out["temperature_auto"] = s["temperature_auto"]
     hp = str(s.get("hw_profile", "auto") or "auto").strip().lower()
     out["hw_profile"] = hp if hp in ("auto", "max", "balanced", "eco", "cpu") else "auto"
     if "auto_skills" in s:
@@ -3723,6 +3728,11 @@ def build_prompt_messages(chat, web_results=None, vision_enabled=False):
     while msgs and msgs[0].get("role") != "user":
         msgs = msgs[1:]
     sys_prompt = (store["settings"].get("system_prompt") or "").strip()
+    override = (chat.get("_request_system_prompt") or "").strip()
+    if override:
+        sys_prompt = override
+    elif chat.get("_request_ui_lang") == "en" and sys_prompt == DEFAULT_SETTINGS["system_prompt"]:
+        sys_prompt = "You are a helpful and direct assistant. Reply in English unless asked otherwise. Write clearly and concisely, without unnecessary introductions."
 
     proj = find_project(chat.get("project_id")) if chat else None
     proj_block = ""
@@ -3770,7 +3780,10 @@ def build_prompt_messages(chat, web_results=None, vision_enabled=False):
     skill_block = skills_prompt_block(chosen)
 
     out = []
-    system_parts = [p for p in (sys_prompt, proj_block, skill_block) if p]
+    if override and (proj_block or skill_block):
+        system_parts = [p for p in (proj_block, skill_block, override) if p]
+    else:
+        system_parts = [p for p in (sys_prompt, proj_block, skill_block) if p]
     if system_parts:
         out.append({"role": "system", "content": "\n\n".join(system_parts)})
     msg_images = {}
@@ -5240,6 +5253,277 @@ def synthesize_tts(text, lang="auto"):
             raise
 
 
+# ---------------------------------------------------------------- faster-whisper offline STT
+import io as _stt_io
+import importlib as _stt_importlib
+
+_STT_MODELS = {
+    "base": {
+        "config.json": (2309, None),
+        "tokenizer.json": (2203239, None),
+        "vocabulary.txt": (459861, None),
+        "model.bin": (145217532, "d01c3014881c9c6f3133c182f3d2887eb6ca1c789a7538c5c007196857a0a6a9"),
+    },
+    "tiny": {
+        "config.json": (2309, None),
+        "tokenizer.json": (2203239, None),
+        "vocabulary.txt": (459861, None),
+        "model.bin": (75538270, "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1"),
+    },
+}
+_stt_lock = threading.Lock()
+_stt_model = None
+_stt_loaded_name = None
+_stt_state = {"state": "idle", "message": "", "downloaded": 0, "total": 0}
+
+
+def _stt_root():
+    return os.path.join(_models_dir(), "stt")
+
+
+def _stt_lib():
+    return os.path.join(_stt_root(), "faster-whisper-python")
+
+
+def _stt_installed():
+    local = _stt_lib()
+    try:
+        if os.path.isfile(os.path.join(local, "faster_whisper", "__init__.py")) and local not in sys.path:
+            sys.path.insert(0, local)
+            _stt_importlib.invalidate_caches()
+        return _importlib_util.find_spec("faster_whisper") is not None
+    except Exception:
+        return False
+
+
+def _stt_ready(name):
+    d = os.path.join(_stt_root(), name)
+    try:
+        return all(os.path.isfile(os.path.join(d, f)) and os.path.getsize(os.path.join(d, f)) == size
+                   for f, (size, _) in _STT_MODELS[name].items())
+    except OSError:
+        return False
+
+
+def _stt_selected():
+    preferred = os.environ.get("QWEN_STT_MODEL", "base").strip().lower()
+    if preferred not in _STT_MODELS:
+        preferred = "base"
+    if _stt_ready(preferred):
+        return preferred
+    for name in _STT_MODELS:
+        if _stt_ready(name):
+            return name
+    return preferred
+
+
+def stt_status():
+    installed = _stt_installed()
+    name = _stt_selected()
+    downloaded = _stt_ready(name)
+    return {
+        "ok": True,
+        "installed": installed,
+        "available": installed,
+        "downloaded": downloaded,
+        "model_downloaded": downloaded,
+        "loaded": _stt_model is not None,
+        "engine": "faster-whisper",
+        "model": name,
+        "device": "cpu",
+        "compute_type": "int8",
+        "vram": 0,
+        "vram_mb": 0,
+        "languages": ["ru", "en"],
+        "fallback": "browser",
+        "progress": dict(_stt_state),
+    }
+
+
+def _ensure_stt_model():
+    global _stt_model, _stt_loaded_name
+    if not _stt_installed():
+        raise RuntimeError("faster-whisper не установлен")
+    name = _stt_selected()
+    d = os.path.join(_stt_root(), name)
+    os.makedirs(d, exist_ok=True)
+    if _stt_model is not None and _stt_loaded_name == name:
+        return _stt_model
+    if not _stt_ready(name):
+        files = _STT_MODELS[name]
+        total = sum(size for size, _ in files.values())
+        done = 0
+        _stt_state.update(state="downloading", message="Скачиваю модель распознавания речи...", downloaded=0, total=total)
+        for filename, (size, digest) in files.items():
+            dest = os.path.join(d, filename)
+            if os.path.isfile(dest) and os.path.getsize(dest) == size:
+                done += size
+                continue
+            tmp = dest + ".part"
+            h = _hashlib.sha256()
+            count = 0
+            try:
+                url = f"https://huggingface.co/Systran/faster-whisper-{name}/resolve/main/{filename}"
+                req = urllib.request.Request(url, headers={"User-Agent": f"qwen3-desktop-chat/{APP_VERSION}"})
+                with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+                    while True:
+                        chunk = r.read(256 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        h.update(chunk)
+                        count += len(chunk)
+                        _stt_state["downloaded"] = done + count
+                if count != size or (digest and h.hexdigest() != digest):
+                    raise RuntimeError("Не удалось проверить скачанный файл: " + filename)
+                os.replace(tmp, dest)
+                done += size
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+    _stt_state.update(state="loading", message="Загружаю модель распознавания речи...")
+    from faster_whisper import WhisperModel
+    _stt_model = WhisperModel(d, device="cpu", compute_type="int8", local_files_only=True,
+                              cpu_threads=max(1, min(8, (os.cpu_count() or 4) - 1)))
+    _stt_loaded_name = name
+    _stt_state.update(state="ready", message="")
+    return _stt_model
+
+
+def _decode_stt_audio(data):
+    # PyAV bundles its own decoders; no system ffmpeg is required.
+    import av
+    import numpy as np
+    chunks = []
+    samples = 0
+    try:
+        with av.open(_stt_io.BytesIO(data), mode="r") as container:
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+
+            def collect(frames):
+                nonlocal samples
+                for frame in frames:
+                    arr = frame.to_ndarray().reshape(-1)
+                    chunks.append(arr)
+                    samples += len(arr)
+                    if samples > 16000 * 60 * 10:
+                        raise _ApiError(413, "Запись слишком длинная (максимум 10 минут)")
+
+            for frame in container.decode(audio=0):
+                frame.pts = None
+                collect(resampler.resample(frame))
+            collect(resampler.resample(None))
+    except _ApiError:
+        raise
+    except Exception:
+        raise _ApiError(400, "Не удалось прочитать аудио. Используйте WAV, WebM или OGG.")
+    if not chunks or not samples:
+        raise _ApiError(400, "Аудиозапись пуста")
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
+def _parse_stt_body(data, content_type):
+    if not content_type.lower().startswith("multipart/form-data"):
+        return data
+    from email.parser import BytesParser
+    from email import policy
+    msg = BytesParser(policy=policy.default).parsebytes(
+        b"Content-Type: " + content_type.encode("latin-1", errors="replace") + b"\r\nMIME-Version: 1.0\r\n\r\n" + data)
+    if msg.is_multipart():
+        for part in msg.iter_parts():
+            if part.get_param("name", header="content-disposition") == "audio":
+                payload = part.get_payload(decode=True)
+                if payload:
+                    return payload
+    raise _ApiError(400, "Не найден аудиофайл в поле audio")
+
+
+def transcribe_stt(data, requested_language=None):
+    started = time.perf_counter()
+    with _stt_lock:
+        try:
+            model = _ensure_stt_model()
+            audio = _decode_stt_audio(data)
+            _stt_state.update(state="transcribing", message="Распознаю речь...")
+            import numpy as np
+            if float(np.max(np.abs(audio))) < 0.0005:
+                return {"ok": True, "text": "", "language": requested_language if requested_language in ("ru", "en") else "",
+                        "elapsed_s": round(time.perf_counter() - started, 3), "device": "cpu", "vram_mb": 0}
+            language = requested_language if requested_language in ("ru", "en") else None
+            kwargs = dict(task="transcribe", beam_size=3, condition_on_previous_text=False, vad_filter=False)
+            segments, info = model.transcribe(audio, language=language, **kwargs)
+            detected = info.language
+            if detected not in ("ru", "en"):
+                probs = dict(info.all_language_probs or [])
+                detected = "ru" if probs.get("ru", 0) >= probs.get("en", 0) else "en"
+                segments, info = model.transcribe(audio, language=detected, **kwargs)
+            text = " ".join(s.text.strip() for s in segments if s.text and s.text.strip()).strip()
+            return {"ok": True, "text": text, "language": detected,
+                    "elapsed_s": round(time.perf_counter() - started, 3), "device": "cpu", "vram_mb": 0}
+        except _ApiError:
+            raise
+        except Exception as e:
+            _stt_state.update(state="error", message=str(e))
+            raise
+        finally:
+            if _stt_state["state"] != "error":
+                _stt_state.update(state="ready" if _stt_model is not None else "idle", message="")
+
+
+def _handle_stt(self):
+    try:
+        limit = 40 * 1024 * 1024
+        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+            chunks = []
+            total = 0
+            while True:
+                line = self.rfile.readline(1024)
+                try:
+                    size = int(line.split(b";", 1)[0].strip(), 16)
+                except ValueError:
+                    self.close_connection = True
+                    raise _ApiError(400, "Invalid chunked body.")
+                if size < 0:
+                    self.close_connection = True
+                    raise _ApiError(400, "Invalid chunked body.")
+                if size == 0:
+                    while True:
+                        trailer = self.rfile.readline(8192)
+                        if trailer in (b"\r\n", b"\n", b""):
+                            break
+                    break
+                total += size
+                if total > limit:
+                    self.close_connection = True
+                    raise _ApiError(413, "Audio file is too large.")
+                chunk = self.rfile.read(size)
+                chunks.append(chunk)
+                self.rfile.read(2)
+            data = b"".join(chunks)
+        else:
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.close_connection = True
+                raise _ApiError(400, "Invalid Content-Length.")
+            if n < 0 or n > limit:
+                self.close_connection = True
+                raise _ApiError(413 if n > limit else 400, "Invalid audio size.")
+            data = self.rfile.read(n)
+        if not data:
+            raise _ApiError(400, "Аудиозапись пуста")
+        audio = _parse_stt_body(data, self.headers.get("Content-Type") or "")
+        query = parse_qs(urlparse(self.path).query)
+        lang = (query.get("language") or [None])[0]
+        result = transcribe_stt(audio, lang)
+        self._send(200, result)
+    except _ApiError as e:
+        self._send(e.status, {"ok": False, "error": e.message})
+    except Exception as e:
+        log(f"STT error: {e}")
+        self._send(503, {"ok": False, "error": str(e), "fallback": "browser"})
+
+
 class OpenAIAndTtsMixin:
     def _api_error(self, status, message, code="invalid_request_error", param=None):
         typ = "invalid_request_error" if status < 500 else "server_error"
@@ -5577,6 +5861,9 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
             else:
                 self._api_error(404, f"The model '{mid}' does not exist locally.", "model_not_found")
             return
+        if path == "/api/stt/status":
+            self._send(200, stt_status())
+            return
         if path == "/api/tts/status":
             self._send(200, tts_status())
             return
@@ -5714,6 +6001,9 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
             self.close_connection = True
             self._api_error(404, "Unknown API endpoint.", "not_found")
             return
+        if path == "/api/stt":
+            _handle_stt(self)
+            return
         if path == "/api/tts":
             self.handle_tts()
             return
@@ -5794,7 +6084,10 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
             with store_lock:
                 old_hp = store["settings"].get("hw_profile", "auto")
                 merged = dict(store["settings"])
-                merged.update(body.get("settings", body))
+                changes = body.get("settings", body)
+                if isinstance(changes, dict) and "temperature" in changes and "temperature_auto" not in changes:
+                    merged["temperature_auto"] = False
+                merged.update(changes)
                 store["settings"] = sanitize_settings(merged)
                 new_hp = store["settings"].get("hw_profile", "auto")
                 save_store()
@@ -6121,6 +6414,23 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
         body = self._json_body()
         text = str(body.get("message", "")).strip()
         cid = body.get("chat_id")
+        request_temperature = None
+        if body.get("temperature") is not None:
+            try:
+                import math
+                value = body["temperature"]
+                if isinstance(value, bool):
+                    raise ValueError()
+                request_temperature = float(value)
+                if not math.isfinite(request_temperature) or not 0.0 <= request_temperature <= 1.5:
+                    raise ValueError()
+            except (TypeError, ValueError):
+                self._send(400, {"error": "temperature must be a number between 0.0 and 1.5"})
+                return
+        request_system = body.get("system_prompt")
+        if request_system is not None and not isinstance(request_system, str):
+            self._send(400, {"error": "system_prompt must be a string"})
+            return
         req_pid = (body.get("project_id") or "").strip() or None
         use_web = bool(body.get("web_search"))
         regenerate = bool(body.get("regenerate"))
@@ -6208,6 +6518,10 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
                 chat["updated"] = now_iso()
                 save_store()
                 settings = dict(store["settings"])
+                if request_temperature is not None:
+                    settings["temperature"] = request_temperature
+                chat["_request_system_prompt"] = (request_system or "").strip()[:8000]
+                chat["_request_ui_lang"] = body.get("ui_lang") if body.get("ui_lang") in ("ru", "en") else ""
                 cid = chat["id"]
                 title = chat["title"]
 
@@ -6265,6 +6579,11 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
                 c = find_chat(cid)
                 if c is not None and (answer.strip() or final["type"] == "done"):
                     m = {"role": "assistant", "content": answer, "ts": now_iso()}
+                    try:
+                        used_model = active_model_info()
+                        m["model"] = used_model.get("label") or used_model.get("name") or used_model.get("id") or ""
+                    except Exception:
+                        pass
                     if final["type"] == "done":
                         m["tokens"] = final.get("tokens")
                         m["tps"] = final.get("tps")
@@ -6287,6 +6606,10 @@ class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
                 except Exception:
                     pass
         finally:
+            with store_lock:
+                for c in store.get("chats", []):
+                    c.pop("_request_system_prompt", None)
+                    c.pop("_request_ui_lang", None)
             generating["chat_id"] = None
             touch()
             gen_lock.release()

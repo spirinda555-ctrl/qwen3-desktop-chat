@@ -474,6 +474,16 @@
   .integration-hint div+div{margin-top:3px}
   .mini.tts-loading::before{content:"";display:inline-block;width:9px;height:9px;margin-right:5px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-1px;animation:tts-spin .7s linear infinite}
   @keyframes tts-spin{to{transform:rotate(360deg)}}
+  .lang-switch{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:7px;padding:2px;margin:0 3px;gap:1px;flex:none}
+  .lang-switch button{border:0;background:transparent;color:var(--text2);font:inherit;font-size:11px;font-weight:600;height:22px;padding:0 6px;border-radius:4px;cursor:pointer}
+  .lang-switch button.active{background:var(--accent,#615CED);color:#fff}
+  #btn-top-settings{display:inline-flex;align-items:center;justify-content:center;padding:0 6px}
+  .lang-setting{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+  .lang-setting label{margin:0}
+  .lang-setting select{width:auto;min-width:140px}
+  .temp-reset{margin-top:5px}
+  #temp-val{white-space:nowrap}
+  @media(max-width:1100px){#topbar{height:auto;min-height:48px;padding-top:6px;padding-bottom:6px;flex-wrap:wrap}.top-actions{flex-wrap:wrap;justify-content:flex-end;flex:1 1 auto}}
 </style>
 </head>
 <body>
@@ -513,6 +523,8 @@
     <button class="top-btn" id="btn-clear" title="Удалить все сообщения текущего чата">Очистить чат</button>
     <button class="top-btn" id="btn-skills" title="Навыки модели: автоподбор, включение и закрепление">Навыки</button>
     <button class="top-btn" id="btn-export" title="Сохранить текущий чат в файл .md">Экспорт .md</button>
+    <div class="lang-switch" id="lang-switch" role="group" aria-label="Язык интерфейса"><button type="button" data-ui-lang="en" lang="en" title="English">EN</button><button type="button" data-ui-lang="ru" lang="ru" title="Русский">RU</button></div>
+    <button class="top-btn" id="btn-top-settings" type="button" title="Настройки" aria-label="Настройки"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.6v-.2h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z"></path></svg></button>
   </div></div>
   <div id="feed"><div class="wrap" id="messages"></div></div>
   <div id="composer">
@@ -550,14 +562,15 @@
 <div class="overlay" id="settings-overlay">
   <div class="modal">
     <h2>Настройки</h2>
+    <div class="lang-setting"><label for="set-ui-lang">Язык интерфейса</label><select id="set-ui-lang"><option value="en">English</option><option value="ru">Русский</option></select></div>
     <label>Пресет</label>
     <div class="presets" id="presets"></div>
-    <label for="set-system">Системный промпт (роль модели)</label>
-    <textarea id="set-system"></textarea>
+    <label for="set-system">Системный промпт</label>
+    <textarea id="set-system" maxlength="8000" placeholder="Оставьте пустым, чтобы использовать стандартный системный промпт"></textarea>
     <div class="row">
       <div>
         <label for="set-temp">Температура (креативность)</label>
-        <div class="range-row"><input type="range" id="set-temp" min="0" max="1.5" step="0.05"><span class="val" id="temp-val">0.7</span></div>
+        <div class="range-row"><input type="range" id="set-temp" min="0" max="1.5" step="0.05"><span class="val" id="temp-val">0.40</span></div><button type="button" class="mini temp-reset" id="set-temp-reset">Сбросить на авто</button>
       </div>
       <div>
         <label for="set-max">Макс. длина ответа (токенов)</label>
@@ -622,9 +635,16 @@
       </div>
       <div class="update-status" id="tts-status">Проверяю состояние...</div>
     </div>
+    <div class="update-box integration-box" id="stt-settings-box">
+      <div class="update-row">
+        <span class="integration-title" style="margin:0">Офлайн-распознавание голоса</span>
+        <span id="stt-engine-label">Проверяю...</span>
+      </div>
+      <div class="update-status" id="stt-status">Проверяю состояние...</div>
+    </div>
     <div class="update-box" id="update-box">
       <div class="update-row">
-        <span>Версия приложения: <strong id="app-version-label">v1.1.0</strong></span>
+        <span>Версия приложения: <strong id="app-version-label">v1.2.0</strong></span>
         <button type="button" class="btn" id="btn-check-update">Проверить обновления</button>
       </div>
       <div class="update-status" id="update-status"></div>
@@ -758,6 +778,237 @@
   </div>
 </div>
 
+<script>
+(function () {
+  "use strict";
+  const dict = {"Локальная модель, без интернета": "Local model, no internet required", "Новый чат": "New chat", "Проекты": "Projects", "+ Проект": "+ Project", "Чаты": "Chats", "Загружаю модель...": "Loading model...", "Настройки": "Settings", "Освободить VRAM": "Free VRAM", "Выход": "Quit", "Модели": "Models", "Сменить роль": "Change role", "Очистить чат": "Clear chat", "Навыки": "Skills", "Экспорт .md": "Export .md", "Точно": "Precise", "Баланс": "Balanced", "Креатив": "Creative", "Переведи": "Translate", "Сократи": "Shorten", "Объясни проще": "Simplify", "Проверь ошибки": "Check errors", "Продолжи": "Continue", "Прикрепить файл": "Attach file", "Поиск в сети": "Web search", "Микрофон": "Microphone", "Отправить": "Send", "Стоп": "Stop", "Enter — отправить · Shift+Enter — новая строка · модель работает локально на вашем ноутбуке": "Enter — send · Shift+Enter — new line · the model runs locally on your computer", "Пресет": "Preset", "Системный промпт (роль модели)": "System prompt", "Температура (креативность)": "Temperature (creativity)", "Макс. длина ответа (токенов)": "Max. response length (tokens)", "Автовыгрузка модели при простое": "Unload model when idle", "Выключена": "Disabled", "Через 5 минут": "After 5 minutes", "Через 10 минут": "After 10 minutes", "Через 15 минут": "After 15 minutes", "Через 30 минут": "After 30 minutes", "Профиль железа (GPU / CPU)": "Hardware profile (GPU / CPU)", "Авто (под видеокарту ПК)": "Auto (match this computer's GPU)", "Максимум (GPU ≥12 ГБ)": "Maximum (GPU ≥12 GB)", "Оптимальный (GPU 6–8 ГБ)": "Optimal (GPU 6–8 GB)", "Экономный (GPU + CPU)": "Economy (GPU + CPU)", "Только CPU (без видеокарты)": "CPU only (no GPU)", "Определяю железо...": "Detecting hardware...", "OpenAI API (VS Code / Obsidian / боты)": "OpenAI API (VS Code / Obsidian / bots)", "Копировать": "Copy", "Модель:": "Model:", "· для изображений:": "· for images:", ". API-ключ не нужен (если клиент требует, введите": ". No API key is required (if a client asks for one, enter", "провайдер OpenAI, укажите apiBase и модель.": "choose the OpenAI provider and enter apiBase and the model.", "OpenAI Compatible, Base URL и Model ID.": "OpenAI Compatible, Base URL and Model ID.", "в плагине Copilot или другом ИИ-плагине выберите OpenAI-совместимый провайдер и вставьте Base URL.": "in Copilot or another AI plugin, choose an OpenAI-compatible provider and paste the Base URL.", "Оффлайн-озвучка": "Offline speech", "Проверяю...": "Checking...", "Проверяю состояние...": "Checking status...", "Версия приложения:": "App version:", "Проверить обновления": "Check for updates", "Обновить в 1 клик": "Update in one click", "Перезапустить сейчас": "Restart now", "Открыть окно из любого места: Ctrl+Alt+Q. Закрытие окна не выключает модель, она остаётся в трее.": "Open the window from anywhere: Ctrl+Alt+Q. Closing the window keeps the model running in the tray.", "Сбросить": "Reset", "Отмена": "Cancel", "Сохранить": "Save", "Роль модели": "Model role", "Системный промпт": "System prompt", "Роль применяется к следующим ответам во всех чатах": "The role applies to subsequent responses in all chats", "Применить": "Apply", "Отпустите файлы, чтобы прикрепить их к сообщению": "Drop files to attach them to your message", "Сервер выключен": "Server stopped", "Модель выгружена из видеопамяти. Это окно можно закрыть.": "The model has been unloaded from video memory. You can close this window.", "Файл": "File", "Закрыть": "Close", "Автоподбор": "Auto-select", "При автоподборе под каждый запрос сами включаются 1–2 подходящих навыка. Закреплённые работают всегда. Применённые навыки видны под ответом.": "Auto-select enables 1–2 relevant skills for each request. Pinned skills are always active. Applied skills are shown below the response.", "Название": "Name", "Категория": "Category", "Для чего нужен": "Description", "Слова-триггеры через запятую": "Trigger words, separated by commas", "Инструкция для модели": "Instructions for the model", "+ Новый навык": "+ New skill", "Сохранить навык": "Save skill", "Новый проект": "New project", "Название проекта": "Project name", "Системные правила проекта (применяются ко всем чатам внутри)": "Project instructions (apply to all chats in this project)", "Файлы базы знаний проекта": "Project knowledge base files", "+ Добавить файлы": "+ Add files", "Удалить проект": "Delete project", "Превью": "Preview", "Память видеокарты почти заполнена": "Video memory is almost full", "Видеопамять близка к пределу.": "Video memory is close to its limit.", "Вы можете продолжить работу как есть, переключить модель в экономный режим (часть слоёв на CPU) или выгрузить модель из видеопамяти.": "You can continue as is, switch the model to economy mode (some layers on CPU), or unload the model from video memory.", "Выгрузить модель": "Unload model", "Экономный режим (GPU+CPU)": "Economy mode (GPU+CPU)", "Продолжить": "Continue", "Менеджер GGUF-моделей": "GGUF model manager", "Скачивайте готовые модели с Hugging Face прямо в папку": "Download ready-made models from Hugging Face directly to the", "или вставьте свою прямую ссылку на": "folder, or paste your own direct link to a", "Загрузка...": "Loading...", "0 / 0 МБ": "0 / 0 MB", "Проверенный каталог": "Verified catalog", "Своя ссылка на .gguf (Hugging Face)": "Custom .gguf link (Hugging Face)", "Скачать": "Download", "Локальные файлы в models/": "Local files in models/", "Поиск": "Search", "Создать проект с базой знаний": "Create a project with a knowledge base", "Все параметры модели": "All model settings", "Выгрузить модель из видеопамяти. При следующем сообщении она загрузится снова": "Unload the model from video memory. It will load again with your next message", "Выгрузить модель из видеопамяти и закрыть сервер": "Unload the model from video memory and shut down the server", "Выбрать модель": "Select model", "Модель": "Model", "Скачать или удалить GGUF-модели": "Download or delete GGUF models", "Сменить роль модели: выбрать пресет или свой системный промпт": "Change the model's role: choose a preset or write your own system prompt", "Удалить все сообщения текущего чата": "Delete all messages in the current chat", "Навыки модели: автоподбор, включение и закрепление": "Model skills: auto-select, enable and pin", "Сохранить текущий чат в файл .md": "Save the current chat as a .md file", "Режим генерации": "Generation mode", "Код и факты, temperature 0.2": "Code and facts, temperature 0.2", "Обычные ответы, temperature 0.4": "Everyday responses, temperature 0.4", "Идеи и тексты, temperature 0.95": "Ideas and writing, temperature 0.95", "Быстрые действия с последним ответом": "Quick actions for the last response", "Прикрепить любой файл: документы, таблицы, презентации, PDF, архивы, изображения": "Attach any file: documents, spreadsheets, presentations, PDFs, archives, images", "Искать свежую информацию в интернете перед ответом (бесплатно, без API-ключей)": "Search the web for current information before answering (free, no API keys)", "Напишите сообщение...": "Write a message...", "Голосовой ввод": "Voice input", "Свои навыки": "Custom skills", "Например: Курсовая, Рабочий проект...": "For example: Coursework, Work project...", "Опишите стиль, требования, термины или формат ответов для этого проекта...": "Describe the style, requirements, terminology or response format for this project...", "Превью (": "Preview (", "код": "code", "ток/с": "tok/s", "ток.": "tokens", "с": "s", "остановлено": "stopped", "Прослушать": "Listen", "Копировать ответ": "Copy response", "Перегенерировать": "Regenerate", "Вы": "You", "Изменить": "Edit", "Новый диалог с Qwen3-4B": "New conversation with Qwen3-4B", "Локальная модель Qwen3-4B на вашем ПК. Сообщения никуда не отправляются.": "Qwen3-4B runs locally on your PC. Messages are not sent anywhere.", "Объясни простыми словами, что такое LoRA": "Explain in simple terms what LoRA is", "Напиши функцию на Python для сортировки списка словарей": "Write a Python function to sort a list of dictionaries", "Составь план подготовки к экзамену на неделю": "Make a one-week exam preparation plan", "Придумай 5 идей для поста в Telegram": "Come up with 5 ideas for a Telegram post", "Все чаты": "All chats", "Файлов в базе знаний": "Files in knowledge base", "ф.": "files", "Настроить проект": "Project settings", "Проект": "Project", "Пока нет чатов": "No chats yet", "Ничего не найдено": "Nothing found", "Удалить чат": "Delete chat", "Дождитесь окончания ответа или нажмите «Стоп»": "Wait for the response to finish or click Stop", "Загрузка:": "Loading:", "с.": "s.", "ГБ": "GB", "ГБ (": "GB (", "загружена за": "loaded in", "Сервер недоступен": "Server unavailable", "Модель спит, напишите сообщение, и она загрузится": "The model is asleep. Write a message to load it", "Дождитесь загрузки модели...": "Wait for the model to load...", "Занято": "Used", "· свободно": "· free", "МБ": "MB", "Думаю…": "Thinking…", "Ошибка": "Error", "Скопировано": "Copied", "[фрагмент кода]": "[code snippet]", "Браузер": "Browser", "Используется синтез речи браузера (Web Speech API).": "Using browser speech synthesis (Web Speech API).", "Piper · CPU, 0 МБ VRAM": "Piper · CPU, 0 MB VRAM", "Скачиваю...": "Downloading...", "Русский:": "Russian:", "скачан": "downloaded", "скачается при первом прослушивании": "downloads on first use", "· Английский:": "· English:", ". Язык определяется автоматически; если Piper недоступен, используется голос браузера.": ". The language is detected automatically; if Piper is unavailable, the browser voice is used.", "Озвучка не поддерживается браузером": "Speech synthesis is not supported by this browser", "Стоп · загрузка": "Stop · loading", "Qwen2.5-VL-3B (скачайте через «Модели»)": "Qwen2.5-VL-3B (download via Models)", "Не удалось скопировать": "Could not copy", "ГБ VRAM": "GB VRAM", "без выделенной VRAM": "no dedicated VRAM", "Авто": "Auto", "Железо:": "Hardware:", "ГБ ·": "GB ·", "потоков": "threads", "Активный профиль:": "Active profile:", "Информация о железе загружается...": "Loading hardware information...", "Не удалось загрузить настройки": "Could not load settings", "Настройки сохранены": "Settings saved", "Не удалось сохранить": "Could not save", "Выключить сервер и выгрузить модель из видеопамяти?": "Shut down the server and unload the model from video memory?", "(нет файлов)": "(no files)", "Переключаю модель...": "Switching model...", "Не удалось переключить модель": "Could not switch model", "КБ": "KB", "Б": "B", "Убрать": "Remove", "Файл больше 60 МБ:": "File larger than 60 MB:", "Не удалось прочитать": "Could not read", "Изображение прикреплено. Для анализа картинок выберите Vision-модель сверху (например, Qwen2.5-VL-3B)": "Image attached. To analyze images, select a Vision model at the top (for example, Qwen2.5-VL-3B)", "В этом чате пока нет сообщений": "This chat has no messages yet", "Чат": "Chat", "Текущий чат уже пуст": "The current chat is already empty", "Очистить все сообщения текущего чата?": "Clear all messages in the current chat?", "Чат очищен": "Chat cleared", "Не удалось очистить чат": "Could not clear chat", "Модель уже спит": "The model is already asleep", "Модель выгружена, видеопамять освобождена": "Model unloaded, video memory freed", "Не удалось очистить VRAM": "Could not free VRAM", "Не удалось загрузить роль": "Could not load role", "Роль применена": "Role applied", "Не удалось сохранить роль": "Could not save role", "Режим:": "Mode:", "Не удалось переключить режим": "Could not switch mode", "Сначала получите ответ модели": "Get a response from the model first", "Сохранить и ответить": "Save and respond", "Голосовой ввод недоступен в этом окне. Используйте Edge или Chrome с поддержкой распознавания речи": "Voice input is unavailable in this window. Use Edge or Chrome with speech recognition support", "Стоп запись": "Stop recording", "Говорите, слушаю": "Go ahead, I'm listening", "Нет доступа к микрофону": "No access to microphone", "Речь не распознана": "No speech recognized", "Распознавание речи недоступно без интернета": "Speech recognition requires an internet connection", "Микрофон не найден": "Microphone not found", "Ошибка распознавания:": "Recognition error:", "Не удалось включить микрофон": "Could not start microphone", "симв.": "chars", "ФАЙЛ": "FILE", "фрагм.": "chunks", "файл": "file", "прочитан целиком": "read in full", "прочитано": "read", "из": "of", "фрагментов": "chunks", ", обзор": ", overview", ", по вопросу": ", relevant to question", "Навыки:": "Skills:", "(закреплён)": "(pinned)", "(авто)": "(auto)", "Загрузка…": "Loading…", "· показана первая часть": "· showing the first part", "(текст не извлечён)": "(no text extracted)", "Не удалось открыть файл:": "Could not open file:", "Текст и стиль": "Text and style", "Дизайн и UI": "Design and UI", "Код и GitHub": "Code and GitHub", "Файлы и учёба": "Files and study", "Презентации и видео": "Presentations and video", "Другие навыки": "Other skills", "Навык доступен для автоподбора": "Skill available for auto-selection", "Вкл": "On", "Всегда подключать этот навык": "Always use this skill", "Закрепить": "Pin", "Удалить": "Delete", "Не удалось загрузить навыки": "Could not load skills", "Удалить навык": "Delete skill", "Не удалось удалить": "Could not delete", "Напишите инструкцию навыка": "Write instructions for the skill", "Не удалось сохранить навык": "Could not save skill", "Поиск в сети включён": "Web search enabled", "Поиск в сети выключен": "Web search disabled", "Переключаю модель в экономный режим (GPU+CPU)...": "Switching model to economy mode (GPU+CPU)...", "Экономный режим включён": "Economy mode enabled", "Модель выгружена": "Model unloaded", "Не удалось выгрузить модель": "Could not unload model", "Файлы базы знаний не добавлены": "No knowledge base files added", "Убрать файл": "Remove file", "Редактировать проект": "Edit project", "Не удалось прочитать файл:": "Could not read file:", "Введите название проекта": "Enter a project name", "Проект обновлён": "Project updated", "Проект создан": "Project created", "Не удалось сохранить проект": "Could not save project", "Проект удалён": "Project deleted", "Не удалось удалить проект": "Could not delete project", "Скачивание:": "Downloading:", "МБ/с": "MB/s", "Модель скачана и готова к выбору!": "Model downloaded and ready to use!", "Загрузка отменена": "Download cancelled", "Ошибка загрузки": "Download error", "Неизвестная ошибка": "Unknown error", "Скачано": "Downloaded", "ГБ · от": "GB · from", "Локальных .gguf файлов пока нет.": "No local .gguf files yet.", "Активна": "Active", "Не удалось загрузить каталог моделей": "Could not load model catalog", "Не удалось начать загрузку": "Could not start download", "Загрузка модели запущена": "Model download started", "Ошибка запуска загрузки": "Could not start download", "Вставьте ссылку на .gguf файл": "Paste a link to a .gguf file", "Некорректная ссылка": "Invalid link", "Загрузка по ссылке запущена": "Download from link started", "Ошибка ссылки": "Link error", "Удалить файл модели": "Delete model file", "Файл удалён": "File deleted", "Не удалось удалить модель": "Could not delete model", "Проверяю обновления на GitHub...": "Checking GitHub for updates...", "Не удалось проверить обновления": "Could not check for updates", "Доступна новая версия": "New version available", "(установлена v": "(installed v", "Что нового": "What's new", "Установлена актуальная версия (v": "You are up to date (v", "Ошибка проверки обновлений": "Update check error", "Скачиваю и устанавливаю обновление (чаты, проекты и модели не трогаю)...": "Downloading and installing update (keeping chats, projects and models)...", "Не удалось применить обновление": "Could not apply update", "Обновлено!": "Updated!", "Обновлено файлов:": "Files updated:", "Ошибка установки обновления": "Update installation error", "Перезапускаю сервер...": "Restarting server...", "Qwen3-4B (GGUF · быстрый)": "Qwen3-4B (GGUF · fast)", "Qwen3-4B (чистая)": "Qwen3-4B (original)", "CPU (без GPU)": "CPU (no GPU)", "Экономный (GPU+CPU, ngl={})": "Economy (GPU+CPU, ngl={})", "Максимум (GPU ≥12 ГБ, ctx 16K)": "Maximum (GPU ≥12 GB, ctx 16K)", "Высокий (GPU 8–11 ГБ, ctx 12K)": "High (GPU 8–11 GB, ctx 12K)", "Оптимальный (GPU 6 ГБ, ctx 8K)": "Optimal (GPU 6 GB, ctx 8K)", "Гибрид (GPU 4–5 ГБ + CPU, ctx 4K)": "Hybrid (GPU 4–5 GB + CPU, ctx 4K)", "Экономный (GPU {} ГБ + CPU offload)": "Economy (GPU {} GB + CPU offload)", "Максимум (8-bit {})": "Maximum (8-bit {})", "Оптимальный (4-bit NF4 {})": "Optimal (4-bit NF4 {})", "Универсальный": "General", "Программист": "Programmer", "Учёба / конспект": "Study / notes", "Коротко без воды": "Brief and to the point", "Определяю железо и загружаю модель...": "Detecting hardware and loading model...", "llama-server завершился (код {}): {}": "llama-server exited (code {}): {}", "Таймаут запуска llama-server": "llama-server startup timed out", "llama-server не найден в папке llama-bin/": "llama-server not found in llama-bin/", "{} ({} ГБ)": "{} ({} GB)", "Загружаю GGUF на {}...": "Loading GGUF on {}...", "Авто-фолбэк (GPU+CPU, ngl={})": "Auto fallback (GPU+CPU, ngl={})", "Авто-фолбэк (CPU)": "Auto fallback (CPU)", "Не хватило VRAM, пробую {}...": "Not enough VRAM, trying {}...", "Не удалось запустить llama-server": "Could not start llama-server", "Загружена (GGUF) · {}": "Loaded (GGUF) · {}", "Загружаю модель на {}...": "Loading model on {}...", "Видеокарта CUDA не найдена, загружаю на CPU...": "No CUDA GPU found, loading on CPU...", "Загружена · {}": "Loaded · {}", "Ошибка загрузки: {}": "Loading error: {}", "Модель сейчас отвечает": "The model is currently responding", "Модель ещё загружается": "The model is still loading", "Спит · VRAM освобождена": "Asleep · VRAM freed", "Перезагружаю модель в новом профиле...": "Reloading model with the new profile...", "Готово": "Done", "Профиль сохранён": "Profile saved", "Модель не найдена: ": "Model not found: ", "Уже выбрана: ": "Already selected: ", "Загружена: ": "Loaded: ", "Спит · выбрана ": "Asleep · selected ", "Выбрана: ": "Selected: ", "Ошибка llama.cpp: {}": "llama.cpp error: {}", "Не хватило видеопамяти. Сократите историю или max_new_tokens.": "Not enough video memory. Shorten the history or reduce max_new_tokens.", "Ошибка генерации: {}": "Generation error: {}", "Быстрая универсальная модель по умолчанию (50+ ток/с на RTX 4050, от 4 ГБ VRAM)": "Fast general-purpose default model (50+ tok/s on RTX 4050, 4 GB VRAM or more)", "Зрение (Vision): понимает скриншоты, фото, таблицы и текст на картинках (GGUF + mmproj, от 4 ГБ VRAM)": "Vision: understands screenshots, photos, tables and text in images (GGUF + mmproj, 4 GB VRAM or more)", "Старшая модель для сложного кода, анализа и текстов (рекомендуется 8+ ГБ VRAM)": "Larger model for complex code, analysis and writing (8+ GB VRAM recommended)", "Модель для пошаговых рассуждений, математики и логических задач (рекомендуется 8+ ГБ VRAM)": "Model for step-by-step reasoning, mathematics and logic (8+ GB VRAM recommended)", "Разрешены только безопасные HTTPS-ссылки (https://...)": "Only secure HTTPS links are allowed (https://...)", "Некорректный URL": "Invalid URL", "Ссылка должна указывать на файл .gguf": "The link must point to a .gguf file", "Скачанный файл слишком мал (возможно, неверная ссылка)": "The downloaded file is too small (possibly an invalid link)", "Уже идёт загрузка другой модели": "Another model is already downloading", "Модель не найдена в каталоге": "Model not found in catalog", "Модель уже скачана": "Model already downloaded", "Укажите модель из каталога или ссылку на .gguf": "Choose a model from the catalog or enter a .gguf link", "Загрузка начата": "Download started", "Некорректное имя файла": "Invalid file name", "Некорректный путь": "Invalid path", "Файл не найден": "File not found", "Эта модель сейчас активна. Сначала переключитесь на другую модель или выгрузите VRAM.": "This model is active. Switch to another model or free VRAM first.", "Удалено": "Deleted", "Не удалось удалить: {}": "Could not delete: {}", "Релизы ещё не опубликованы.": "No releases have been published yet.", "Нет связи с GitHub: {}": "Cannot connect to GitHub: {}", "Не удалось проверить релиз": "Could not check release", "Некорректная ссылка на архив обновления": "Invalid update archive link", "Разрешены обновления только с GitHub": "Only updates from GitHub are allowed", "Архив обновления слишком большой": "Update archive is too large", "Ошибка скачивания обновления: {}": "Update download error: {}", "Ошибка распаковки архива: {}": "Archive extraction error: {}", "В архиве не найдено файлов приложения": "No application files found in the archive", "В архиве не найдено файлов приложения для обновления": "No application files to update were found in the archive", "Обновлено! Перезапустите приложение.": "Updated! Restart the application.", "Скачан пустой файл": "Downloaded file is empty", "Файл скачан не полностью": "File download is incomplete", "Контрольная сумма скачанного файла не совпадает": "Downloaded file checksum mismatch", "Piper не установлен": "Piper is not installed", "Устанавливаю Piper...": "Installing Piper...", "Не удалось установить Piper: ": "Could not install Piper: ", "Не удалось установить Piper": "Could not install Piper", "Скачиваю голос ": "Downloading voice ", "Ответ содержит только код.": "The response contains only code.", "Нет текста для озвучки": "No text to read aloud", "Синтезирую речь...": "Synthesizing speech...", "Piper завершился с ошибкой ({}): {}": "Piper exited with an error ({}): {}", "Piper не создал аудио": "Piper did not create audio", "faster-whisper не установлен": "faster-whisper is not installed", "Скачиваю модель распознавания речи...": "Downloading speech recognition model...", "Не удалось проверить скачанный файл: ": "Could not verify downloaded file: ", "Загружаю модель распознавания речи...": "Loading speech recognition model...", "Запись слишком длинная (максимум 10 минут)": "Recording is too long (maximum 10 minutes)", "Не удалось прочитать аудио. Используйте WAV, WebM или OGG.": "Could not read audio. Use WAV, WebM or OGG.", "Аудиозапись пуста": "Audio recording is empty", "Не найден аудиофайл в поле audio": "No audio file found in the audio field", "Распознаю речь...": "Recognizing speech...", "Не найден qwen_ui.html: {}": "qwen_ui.html not found: {}", "Чат не найден": "Chat not found", "Изображение не найдено": "Image not found", "Файл изображения не найден": "Image file not found", "Файл не найден (возможно, чат был очищен)": "File not found (the chat may have been cleared)", "Укажите название проекта": "Enter a project name", "Неизвестный профиль": "Unknown profile", "Перезапускаю приложение...": "Restarting application...", "Не указана модель": "No model specified", "Пустой файл или файл больше 60 МБ": "Empty file or file larger than 60 MB", "Не удалось прочитать запрос: ": "Could not read request: ", "Файл больше 60 МБ: ": "File larger than 60 MB: ", "Не удалось сохранить файл: ": "Could not save file: ", "Пустой или слишком большой PDF": "Empty or oversized PDF", "Не удалось извлечь текст из этого PDF (возможно, это скан или особые шрифты). Скопируйте текст вручную.": "Could not extract text from this PDF (it may be a scan or use special fonts). Copy the text manually.", "Сервер выключается": "Server is shutting down", "Проект не найден": "Project not found", "Навык не найден": "Skill not found", "Имя навыка: латиница, цифры, дефис": "Skill name: Latin letters, digits and hyphens", "Навык с таким именем уже есть": "A skill with this name already exists", "Пустая инструкция навыка": "Skill instructions are empty", "Неизвестное действие": "Unknown action", "Пустое сообщение": "Empty message", "Модель не успела загрузиться": "The model did not load in time", "Модель уже отвечает": "The model is already responding", "Это сообщение нельзя изменить": "This message cannot be edited", "Нечего перегенерировать": "Nothing to regenerate", "Ищу в сети...": "Searching the web...", "Генерация прервана": "Generation interrupted", "3D-модель в Three.js по картинке": "Three.js 3D model from an image", "Процедурная 3D-модель объекта или персонажа кодом Three.js по описанию или изображению.": "Procedural Three.js 3D model of an object or character from a description or image.", "План презентации": "Presentation plan", "Превращает текст, конспект или статью в структуру слайдов 16:9.": "Turns text, notes or an article into a 16:9 slide outline.", "Проверка русского текста на ИИ-стиль": "Check Russian text for AI style", "Находит в русском тексте приметы нейросетевого стиля и объясняет, что поправить.": "Finds signs of AI-generated style in Russian text and explains what to fix.", "Полировка интерфейса": "UI polishing", "Аудит, критика и полировка UI: иерархия, отступы, контраст, состояния, анимация.": "UI audit, critique and polishing: hierarchy, spacing, contrast, states and animation.", "Автоматизация браузера": "Browser automation", "Скрипты и тесты для браузера на Playwright: открыть страницу, кликнуть, заполнить, сделать снимок.": "Playwright browser scripts and tests: open pages, click, fill in forms and take screenshots.", "Редактура русского текста": "Russian text editing", "Правит русский текст без следов нейросети, убирает канцелярит и воду, сохраняет смысл и факты.": "Edits Russian text to remove AI-like phrasing, jargon and filler while preserving meaning and facts.", "Код, отладка, архитектура": "Code, debugging, architecture", "Написание, исправление и объяснение кода, поиск ошибок, структура программ.": "Writing, fixing and explaining code, finding bugs and structuring programs.", "Учёба и конспекты": "Study and notes", "Объяснение сложных тем, конспекты, подготовка к экзаменам и зачётам.": "Explaining complex topics, taking notes and preparing for exams and tests.", "Красивый README для GitHub": "Polished GitHub README", "Улучшает README репозитория: структура, текст, бейджи, схемы.": "Improves a repository README: structure, text, badges and diagrams.", "Стиль известного бренда": "Well-known brand style", "Помогает оформить сайт или интерфейс в стиле известного бренда (Apple, Stripe, Linear, Vercel, Notion).": "Helps design a website or interface in the style of a well-known brand (Apple, Stripe, Linear, Vercel, Notion).", "Учебная презентация": "Student presentation", "Студенческие доклады и защиты: структура по схеме преподавателя, до 20 слайдов.": "Student reports and defenses: follows the teacher's outline, up to 20 slides.", "YouTube: сценарии и упаковка": "YouTube: scripts and packaging", "Сценарии, хуки, названия, описания, таймкоды и Shorts для YouTube.": "Scripts, hooks, titles, descriptions, timestamps and Shorts for YouTube.", "Сценарии, хуки, названия, описания, теги, главы и Shorts для YouTube.": "Scripts, hooks, titles, descriptions, tags, chapters and Shorts for YouTube.", "Убрать ИИ-вид интерфейса": "Remove AI look from UI", "Превращает шаблонный, «нейросетевой» интерфейс в продуманный дизайн со своим характером.": "Turns a generic AI-looking interface into a thoughtful design with its own character.", "Работа с документами и файлами": "Documents and files", "Ответы по прикреплённым файлам: поиск фактов, пересказ, сравнение, извлечение данных.": "Answers based on attached files: finding facts, summarizing, comparing and extracting data.", "Вкус в дизайне сайта": "Website design taste", "Лендинги и сайты без шаблонного вида: сильная типографика, сетка, живые тексты.": "Distinctive landing pages and websites: strong typography, layout and natural copy.", "Коротко, только суть": "Brief, just the essentials", "Краткие ответы без воды, когда просят «коротко», «только суть», «без воды».": "Brief answers without filler when asked for a short or concise response.", "Удалить навык ": "Delete skill ", "Удалить файл модели ": "Delete model file ", "Язык интерфейса": "Interface language", "Сбросить на авто": "Reset to auto", "Авто (0.40)": "Auto (0.40)", "Оставьте пустым, чтобы использовать стандартный системный промпт": "Leave empty to use the default system prompt", "Офлайн-распознавание голоса": "Offline speech recognition", "Используется распознавание речи браузера (Web Speech API). Для офлайн-ввода установите faster-whisper через setup.bat.": "Using browser speech recognition (Web Speech API). To enable offline input, install faster-whisper with setup.bat.", "Модель {} скачана. Русский и английский определяются автоматически.": "Model {} downloaded. Russian and English are detected automatically.", "Модель {} скачается при первом голосовом вводе. Русский и английский определяются автоматически.": "Model {} will download on first voice input. Russian and English are detected automatically.", "Ошибка распознавания речи: ": "Speech recognition error: ", "Очистить системный промпт": "Clear system prompt", "По умолчанию": "Default", "Документ": "Document", "документ": "document", "изображение": "image", "таблица": "table", "презентация": "presentation", "архив": "archive", "текст": "text", "аудио": "audio", "видео": "video", "бинарный файл": "binary file", "Не удалось извлечь текст из PDF: возможно, это скан или шрифты без карты символов.": "Could not extract text from PDF: it may be a scan or use fonts without a character map.", "Не удалось прочитать файл: ": "Could not read file: ", "faster-whisper · CPU, 0 МБ VRAM": "faster-whisper · CPU, 0 MB VRAM"};
+  const exact = new Map();
+  const prefixes = [];
+  const patterns = [];
+  const cyr = /[А-Яа-яЁё]/;
+  const escapeRe = s => s.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+  for (const [k, v] of Object.entries(dict)) {
+    const key = k.trim();
+    if (key.includes("{}")) {
+      patterns.push({ re: new RegExp("^" + key.split("{}").map(escapeRe).join("(.*?)") + "$", "s"), value: v });
+    } else {
+      exact.set(key, v.trim());
+      if (key.length >= 8 && /[:\s]$/.test(k)) prefixes.push([k, v]);
+    }
+  }
+  prefixes.sort((a, b) => b[0].length - a[0].length);
+  const LANG_KEY = "qwen_ui_lang";
+  let lang = "en";
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    lang = saved === "ru" || saved === "en" ? saved : ((navigator.language || "").toLowerCase().startsWith("ru") ? "ru" : "en");
+  } catch (e) {
+    lang = (navigator.language || "").toLowerCase().startsWith("ru") ? "ru" : "en";
+  }
+
+  function units(s) {
+    return s
+      .replace(/(\d)\s*ГБ/g, "$1 GB").replace(/(\d)\s*МБ\/с/g, "$1 MB/s")
+      .replace(/(\d)\s*МБ/g, "$1 MB").replace(/(\d)\s*КБ/g, "$1 KB")
+      .replace(/(\d)\s*Б(?=$|[\s·),.;])/g, "$1 B")
+      .replace(/(\d)\s*ток\/с/g, "$1 tok/s").replace(/(\d)\s*ток\./g, "$1 tokens")
+      .replace(/(\d)\s*симв\./g, "$1 chars").replace(/(\d)\s*фрагм\./g, "$1 chunks")
+      .replace(/(\d)\s*потоков/g, "$1 threads")
+      .replace(/(\d)\s*с(?=$|[\s.)·])/g, "$1 s");
+  }
+
+  function translateCore(s, depth) {
+    if (!s || !cyr.test(s) || depth > 5) return s;
+    if (exact.has(s)) return exact.get(s);
+    if (s.startsWith("Загружена (GGUF) · ")) return "Loaded (GGUF) · " + translateCore(s.slice("Загружена (GGUF) · ".length), depth + 1);
+    if (s.startsWith("Загрузка: ")) {
+      const t = /^Загрузка: ([0-9.,]+) с[.] *(.*)$/.exec(s);
+      if (t) return "Loading: " + t[1] + " s. " + units(translateCore(t[2], depth + 1));
+    }
+    if (s.startsWith("Русский:")) {
+      return s
+        .replace("Русский:", "Russian:")
+        .replace("Английский:", "English:")
+        .split("скачается при первом прослушивании").join("downloads on first use")
+        .split("скачан").join("downloaded")
+        .replace("Язык определяется автоматически; если Piper недоступен, используется голос браузера.", "The language is detected automatically; if Piper is unavailable, the browser voice is used.");
+    }
+    for (const p of patterns) {
+      const m = p.re.exec(s);
+      if (m) {
+        let i = 1;
+        return p.value.replace(/\{\}/g, () => translateCore(m[i++] || "", depth + 1));
+      }
+    }
+    for (const [k, v] of prefixes) {
+      if (s.startsWith(k)) return v + translateCore(s.slice(k.length), depth + 1);
+    }
+    let m;
+    if ((m = /^(.*?) \(нет файлов\)$/.exec(s))) return translateCore(m[1], depth + 1) + " (no files)";
+    if ((m = /^Превью \((.*)\)$/.exec(s))) return "Preview (" + translateCore(m[1], depth + 1) + ")";
+    if ((m = /^загружена за ([\d.,]+) с$/.exec(s))) return "loaded in " + m[1] + " s";
+    if ((m = /^Загрузка: ([\d.,]+) с\.\s*(.*)$/.exec(s))) return "Loading: " + m[1] + " s. " + translateCore(m[2], depth + 1);
+    if ((m = /^Установлена актуальная версия \(v(.*)\)\.$/.exec(s))) return "You are up to date (v" + m[1] + ").";
+    if ((m = /^Удалить навык (.*)\?$/.exec(s))) return "Delete skill " + m[1] + "?";
+    if ((m = /^Удалить файл модели (.*)\?$/.exec(s))) return "Delete model file " + m[1] + "?";
+    if ((m = /^прочитано (\d+) из (\d+) фрагментов(.*)$/.exec(s))) return "read " + m[1] + " of " + m[2] + " chunks" + translateCore(m[3], depth + 1);
+    if ((m = /^Навыки:\s*(.*)$/.exec(s))) {
+      return "Skills: " + m[1].split(", ").map(part => {
+        const x = /^(.*?)( \(закреплён\)| \(авто\))?$/.exec(part);
+        return translateCore(x[1], depth + 1) + (x[2] ? " " + exact.get(x[2].trim()) : "");
+      }).join(", ");
+    }
+    if ((m = /^(~?[0-9.,]+) *ГБ · от ([0-9.,]+) *ГБ VRAM$/.exec(s))) return m[1] + " GB · from " + m[2] + " GB VRAM";
+    if ((m = /^(.+?) \(([0-9.,]+) ГБ VRAM\)$/.exec(s))) return m[1] + " (" + m[2] + " GB VRAM)";
+    if ((m = /^(.*?) \(([0-9.,]+) ГБ\)$/.exec(s))) return translateCore(m[1], depth + 1) + " (" + m[2] + " GB)";
+    if ((m = /^Загрузка: ([0-9.,]+) с[.] *(.*)$/.exec(s))) return "Loading: " + m[1] + " s. " + translateCore(m[2], depth + 1);
+    if (s.includes(" · ")) {
+      return s.split(" · ").map(x => translateCore(x, depth + 1)).join(" · ");
+    }
+    if (s.startsWith("Русский:")) {
+      let out = s;
+      const keys = ["Русский:", "Английский:", "скачается при первом прослушивании", "скачан", "Язык определяется автоматически; если Piper недоступен, используется голос браузера."];
+      for (const k of keys) out = out.split(k).join(exact.get(k) || k);
+      return out.replace("Язык определяется автоматически; если Piper недоступен, используется голос браузера.", "The language is detected automatically; if Piper is unavailable, the browser voice is used.");
+    }
+    if (s.startsWith("RAM ")) return units(s);
+    if (/^(?:~?\d|VRAM\s)/.test(s)) {
+      const u = units(s);
+      if (!cyr.test(u)) return u;
+      return u.replace(/ ГБ · от /g, " GB · from ").replace(/ГБ/g, "GB").replace(/МБ/g, "MB");
+    }
+    return s;
+  }
+
+  function tr(value) {
+    const s = value == null ? "" : String(value);
+    if (lang !== "en" || !cyr.test(s)) return s;
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s);
+    const core = m[2].replace(/\s+/g, " ");
+    const translated = translateCore(core, 0);
+    if (translated === core) return s;
+    return m[1] + translated + m[3];
+  }
+
+  const textState = new WeakMap();
+  const attrState = new WeakMap();
+  const attrs = ["title", "placeholder", "aria-label", "alt"];
+
+  function protectedText(el, original) {
+    if (!el) return true;
+    if (el.closest("script,style,textarea,iframe,[data-no-translate],#preview-text,#preview-title")) return true;
+    if (el.closest(".msg .content")) {
+      if (el.closest(".codeblock .cb-head")) return false;
+      return !el.closest(".msg .content.thinking");
+    }
+    if (el.closest("pre")) return true;
+    if (el.closest("#chat-title,.chat-item .t")) return original.trim() !== "Новый чат";
+    if (el.closest(".proj-item .p-name")) {
+      const item = el.closest(".proj-item");
+      return !(item && item.dataset.pid === "");
+    }
+    if (el.closest(".fc-name,.web-src-pill")) return true;
+    return false;
+  }
+
+  function special(el, original) {
+    if (lang !== "en") return original;
+    if (el.closest(".read-note")) {
+      // Preserve file names; translate only the generated reading status.
+      return original.split("; ").map(part => {
+        const m = /^(.*): (прочитан целиком|прочитано \d+ из \d+ фрагментов(?:, обзор|, по вопросу)?)$/.exec(part);
+        return m ? m[1] + ": " + tr(m[2]) : part;
+      }).join("; ");
+    }
+    if (el.closest(".chip > span,.proj-file-row > span")) {
+      const parts = original.split(" · ");
+      return [parts[0]].concat(parts.slice(1).map(tr)).join(" · ");
+    }
+    return tr(original);
+  }
+
+  function doText(node) {
+    const el = node.parentElement;
+    const current = node.nodeValue || "";
+    let st = textState.get(node);
+    if (!st || current !== st.rendered) st = { original: current, rendered: current };
+    let next = st.original;
+    if (!protectedText(el, st.original)) next = special(el, st.original);
+    st.rendered = next;
+    textState.set(node, st);
+    if (current !== next) node.nodeValue = next;
+  }
+
+  function doAttrs(el) {
+    let states = attrState.get(el);
+    if (!states) { states = {}; attrState.set(el, states); }
+    for (const a of attrs) {
+      if (!el.hasAttribute(a)) continue;
+      const current = el.getAttribute(a) || "";
+      let st = states[a];
+      if (!st || current !== st.rendered) st = { original: current, rendered: current };
+      let next = st.original;
+      const userAttr = el.matches(".fc-name,.web-src-pill,.chip > span") || (a === "alt" && el.matches("img"));
+      if (!userAttr) next = tr(st.original);
+      st.rendered = next;
+      states[a] = st;
+      if (current !== next) el.setAttribute(a, next);
+    }
+  }
+
+  function walk(root) {
+    if (!root) return;
+    if (root.nodeType === 3) { doText(root); return; }
+    if (root.nodeType !== 1 && root.nodeType !== 9 && root.nodeType !== 11) return;
+    if (root.nodeType === 1) doAttrs(root);
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = tw.nextNode())) {
+      if (n.nodeType === 3) doText(n); else doAttrs(n);
+    }
+  }
+
+  function controls() {
+    document.documentElement.lang = lang;
+    document.querySelectorAll("[data-ui-lang]").forEach(b => {
+      const active = b.dataset.uiLang === lang;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const sel = document.getElementById("set-ui-lang");
+    if (sel) sel.value = lang;
+  }
+
+  function setLang(next, persist) {
+    if (next !== "ru" && next !== "en") return;
+    lang = next;
+    if (persist !== false) {
+      try { localStorage.setItem(LANG_KEY, lang); } catch (e) {}
+    }
+    controls();
+    walk(document.body);
+    document.dispatchEvent(new CustomEvent("qwen-language-change", { detail: { language: lang } }));
+  }
+
+  window.QwenI18n = {
+    tr, setLang,
+    get lang() { return lang; },
+    apply: () => { controls(); walk(document.body); }
+  };
+  document.documentElement.lang = lang;
+
+  const observer = new MutationObserver(records => {
+    for (const r of records) {
+      if (r.type === "characterData") doText(r.target);
+      else if (r.type === "attributes") doAttrs(r.target);
+      else r.addedNodes.forEach(walk);
+    }
+  });
+  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: attrs });
+  controls();
+  walk(document.body);
+})();
+</script>
 <script>
 (function () {
   "use strict";
@@ -1351,9 +1602,10 @@
     const schedule = () => { if (!pending) { pending = true; requestAnimationFrame(paint); } };
 
     try {
+      if (initialGenPrefs) await initialGenPrefs;
       const resp = await fetch("/api/chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: currentId, message: text, regenerate, edit_index: editIndex, attachments: sentAtts.map(a => a.id), web_search: webSearchOn, project_id: (!currentId && activeProjectId) ? activeProjectId : undefined })
+        body: JSON.stringify({ chat_id: currentId, message: text, regenerate, edit_index: editIndex, attachments: sentAtts.map(a => a.id), web_search: webSearchOn, project_id: (!currentId && activeProjectId) ? activeProjectId : undefined, ...generationPayload() })
       });
       if (!resp.ok) {
         let msg = "HTTP " + resp.status;
@@ -1377,7 +1629,7 @@
               if (!currentId) { currentId = ev.chat_id; currentChat.id = ev.chat_id; }
               currentChat.title = ev.title; $("chat-title").textContent = ev.title;
             } else if (ev.type === "status") {
-              aContent.innerHTML = '<span style="color:var(--muted);font-size:13px">' + esc(ev.text || "") + '</span>';
+              contentEl.innerHTML = '<span style="color:var(--muted);font-size:13px">' + esc(ev.text || "") + '</span>';
             } else if (ev.type === "web") {
               // sources arrive in done
             } else if (ev.type === "token") {
@@ -1625,6 +1877,7 @@
     const port = location.port || "7860";
     $("openai-base-url").textContent = "http://127.0.0.1:" + port + "/v1";
     refreshTtsStatus();
+    refreshSttStatus();
     try {
       const r = await fetch("/v1/models", { cache: "no-store" });
       if (!r.ok) return;
@@ -1658,14 +1911,79 @@
     setTimeout(() => { btn.textContent = "Копировать"; }, 1500);
   });
 
+  // ---------------- generation preferences
+  const GEN_KEY = "qwen_generation_prefs";
+  let genPrefs = { system_prompt: "", temperature: null };
+  let tempDraftAuto = true;
+
+  function readGenPrefs() {
+    try {
+      const d = JSON.parse(localStorage.getItem(GEN_KEY) || "null");
+      if (d && typeof d === "object") {
+        genPrefs = {
+          system_prompt: typeof d.system_prompt === "string" ? d.system_prompt : "",
+          temperature: typeof d.temperature === "number" && Number.isFinite(d.temperature) ? d.temperature : null
+        };
+      }
+    } catch (e) {}
+  }
+  function writeGenPrefs() {
+    try { localStorage.setItem(GEN_KEY, JSON.stringify(genPrefs)); } catch (e) {}
+  }
+  function customPromptOf(settings, defs) {
+    const p = (settings && settings.system_prompt) || "";
+    return p.trim() === ((defs || defaults || {}).system_prompt || "").trim() ? "" : p;
+  }
+  function syncGenPrefs(d) {
+    if (!d || !d.settings) return;
+    defaults = d.defaults || defaults;
+    genPrefs = {
+      system_prompt: customPromptOf(d.settings, d.defaults),
+      temperature: d.settings.temperature_auto === true ? null :
+        (d.settings.temperature_auto === false ? Number(d.settings.temperature) :
+          (Number(d.settings.temperature) === Number((d.defaults || defaults || {}).temperature) ? null : Number(d.settings.temperature)))
+    };
+    currentTemp = Number(d.settings.temperature);
+    writeGenPrefs();
+    updateModes();
+  }
+  function showTempDraft() {
+    const def = defaults ? Number(defaults.temperature) : 0.4;
+    $("temp-val").textContent = tempDraftAuto
+      ? (QwenI18n.lang === "en" ? "Auto (" : "Авто (") + def.toFixed(2) + ")"
+      : Number($("set-temp").value).toFixed(2);
+  }
+  function generationPayload() {
+    const p = { ui_lang: QwenI18n.lang };
+    if (genPrefs.system_prompt && genPrefs.system_prompt.trim()) p.system_prompt = genPrefs.system_prompt.trim();
+    if (genPrefs.temperature !== null && genPrefs.temperature !== undefined) p.temperature = genPrefs.temperature;
+    return p;
+  }
+  readGenPrefs();
+
+  const EN_PRESETS = {
+    "Универсальный": "",
+    "Программист": "You are an experienced programmer. Write correct, working code with brief explanations. Format code in blocks specifying the language. Reply in English unless asked otherwise.",
+    "Учёба / конспект": "You are a student's assistant. Explain clearly and in a structured way: definitions, key points, examples. Help with notes and exam preparation. Reply in English.",
+    "Коротко без воды": "Answer as briefly and directly as possible, without introductions, repetition or filler. If one word or a list is enough, use that."
+  };
+  function presetPrompt(p, index) {
+    if (QwenI18n.lang === "en" && Object.prototype.hasOwnProperty.call(EN_PRESETS, p.name)) return EN_PRESETS[p.name];
+    if (index === 0 && defaults && p.prompt === defaults.system_prompt) return "";
+    if (p.name === "Универсальный") return "";
+    return p.prompt;
+  }
+
   // settings
   async function openSettings() {
     try {
       const d = await api("/api/settings");
       defaults = d.defaults;
-      $("set-system").value = d.settings.system_prompt || "";
+      syncGenPrefs(d);
+      $("set-system").value = genPrefs.system_prompt;
       $("set-temp").value = d.settings.temperature;
-      $("temp-val").textContent = Number(d.settings.temperature).toFixed(2);
+      tempDraftAuto = genPrefs.temperature === null;
+      showTempDraft();
       $("set-max").value = d.settings.max_new_tokens;
       $("set-topp").value = d.settings.top_p;
       $("set-topk").value = d.settings.top_k;
@@ -1687,14 +2005,26 @@
     } catch (e) { toast("Не удалось загрузить настройки"); }
   }
   $("btn-settings").addEventListener("click", openSettings);
-  $("set-temp").addEventListener("input", () => $("temp-val").textContent = Number($("set-temp").value).toFixed(2));
+  $("set-temp").addEventListener("input", () => { tempDraftAuto = false; showTempDraft(); });
+  $("set-temp-reset").addEventListener("click", () => {
+    $("set-temp").value = defaults ? defaults.temperature : 0.4;
+    tempDraftAuto = true;
+    showTempDraft();
+  });
+  $("btn-top-settings").addEventListener("click", openSettings);
+  document.querySelectorAll("[data-ui-lang]").forEach(b => b.addEventListener("click", () => QwenI18n.setLang(b.dataset.uiLang)));
+  $("set-ui-lang").addEventListener("change", () => QwenI18n.setLang($("set-ui-lang").value));
+  document.addEventListener("qwen-language-change", () => {
+    if ($("settings-overlay").classList.contains("show")) showTempDraft();
+  });
   $("set-cancel").addEventListener("click", () => $("settings-overlay").classList.remove("show"));
   $("settings-overlay").addEventListener("click", (e) => { if (e.target === $("settings-overlay")) $("settings-overlay").classList.remove("show"); });
   $("set-reset").addEventListener("click", () => {
     if (!defaults) return;
-    $("set-system").value = defaults.system_prompt;
+    $("set-system").value = "";
     $("set-temp").value = defaults.temperature;
-    $("temp-val").textContent = Number(defaults.temperature).toFixed(2);
+    tempDraftAuto = true;
+    showTempDraft();
     $("set-max").value = defaults.max_new_tokens;
     $("set-topp").value = defaults.top_p;
     $("set-topk").value = defaults.top_k;
@@ -1705,8 +2035,9 @@
   });
   $("set-save").addEventListener("click", async () => {
     try {
-      await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ system_prompt: $("set-system").value, temperature: parseFloat($("set-temp").value), max_new_tokens: parseInt($("set-max").value, 10), top_p: parseFloat($("set-topp").value), top_k: parseInt($("set-topk").value, 10), repetition_penalty: parseFloat($("set-rep").value), idle_unload_min: parseInt($("set-idle").value, 10), hw_profile: $("set-hw-profile").value }) });
+      const saved = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ system_prompt: $("set-system").value.trim() || defaults.system_prompt, temperature: tempDraftAuto ? defaults.temperature : parseFloat($("set-temp").value), temperature_auto: tempDraftAuto, max_new_tokens: parseInt($("set-max").value, 10), top_p: parseFloat($("set-topp").value), top_k: parseInt($("set-topk").value, 10), repetition_penalty: parseFloat($("set-rep").value), idle_unload_min: parseInt($("set-idle").value, 10), hw_profile: $("set-hw-profile").value }) });
+      syncGenPrefs({ settings: saved.settings, defaults: defaults });
       $("settings-overlay").classList.remove("show");
       toast("Настройки сохранены");
     } catch (e) { toast("Не удалось сохранить"); }
@@ -1714,7 +2045,7 @@
 
   // shutdown
   $("btn-quit").addEventListener("click", async () => {
-    if (!confirm("Выключить сервер и выгрузить модель из видеопамяти?")) return;
+    if (!confirm(QwenI18n.tr("Выключить сервер и выгрузить модель из видеопамяти?"))) return;
     try { await api("/api/shutdown", { method: "POST" }); } catch (e) {}
     $("shutdown-screen").classList.add("show");
     setTimeout(() => { try { window.close(); } catch (e) {} }, 800);
@@ -1843,18 +2174,36 @@
   $("chat-search").addEventListener("input", renderList);
 
   // ---------------- export
-  $("btn-export").addEventListener("click", () => {
+  $("btn-export").addEventListener("click", async () => {
     if (!currentChat || !currentChat.messages.length) { toast("В этом чате пока нет сообщений"); return; }
-    let md = "# " + (currentChat.title || "Чат") + "\n\n";
-    for (const m of currentChat.messages) {
-      md += (m.role === "user" ? "## Вы" : "## Qwen3-4B") + "\n\n";
-      if (m.attachments && m.attachments.length) md += m.attachments.map(a => "📎 " + a.name).join("\n") + "\n\n";
-      md += (m.content || "") + "\n\n";
+    const snapshot = currentChat;
+    let chat = snapshot;
+    if (snapshot.id && !busy) {
+      try { chat = await api("/api/chats/" + encodeURIComponent(snapshot.id)); } catch (e) { chat = snapshot; }
     }
-    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const en = QwenI18n.lang === "en";
+    const title = chat.title || (en ? "Chat" : "Чат");
+    const models = [];
+    for (const m of chat.messages || []) {
+      if (m.role === "assistant" && m.model && !models.includes(m.model)) models.push(m.model);
+    }
+    if (!models.length && lastStatus && lastStatus.active_model) models.push(lastStatus.active_model.label || lastStatus.active_model.id);
+    const date = new Date(chat.created || Date.now());
+    const dateText = isNaN(date.getTime()) ? String(chat.created || "") : date.toLocaleString(en ? "en-US" : "ru-RU");
+    let md = "# " + title + "\n\n";
+    md += "- **" + (en ? "Date" : "Дата") + ":** " + dateText + "\n";
+    md += "- **" + (en ? "Model" : "Модель") + ":** " + (models.map(QwenI18n.tr).join(", ") || "Qwen3-4B") + "\n\n---\n\n";
+    for (const m of chat.messages || []) {
+      md += (m.role === "user" ? (en ? "## User" : "## Пользователь") : (en ? "## Assistant" : "## Ассистент")) + "\n\n";
+      if (m.attachments && m.attachments.length) md += m.attachments.map(a => "- " + (en ? "Attachment: " : "Вложение: ") + a.name).join("\n") + "\n\n";
+      md += (m.content || "").trim() + "\n\n";
+    }
+    const blob = new Blob([md.trimEnd() + "\n"], { type: "text/markdown;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = ((currentChat.title || "chat").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60) || "chat") + ".md";
+    let filename = title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").replace(/[. ]+$/g, "").slice(0, 100).trim() || "chat";
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(filename)) filename = "_" + filename;
+    a.download = filename + ".md";
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   });
@@ -1866,14 +2215,14 @@
     const cur = $("set-system").value.trim();
     presets.forEach((p, i) => {
       const b = document.createElement("button"); b.type = "button";
-      b.className = "preset" + (p.prompt.trim() === cur ? " active" : "");
+      b.className = "preset" + (presetPrompt(p, i).trim() === cur ? " active" : "");
       b.textContent = p.name; b.dataset.i = i;
       el.appendChild(b);
     });
   }
   $("presets").addEventListener("click", (e) => {
     const b = e.target.closest(".preset"); if (!b) return;
-    $("set-system").value = presets[+b.dataset.i].prompt;
+    $("set-system").value = presetPrompt(presets[+b.dataset.i], +b.dataset.i);
     renderPresets();
   });
   $("set-system").addEventListener("input", renderPresets);
@@ -1882,7 +2231,7 @@
   // ---------------- command buttons
   $("btn-clear").addEventListener("click", async () => {
     if (!currentId || !currentChat || !currentChat.messages.length) { toast("Текущий чат уже пуст"); return; }
-    if (!confirm("Очистить все сообщения текущего чата?")) return;
+    if (!confirm(QwenI18n.tr("Очистить все сообщения текущего чата?"))) return;
     if (busy) { await stopGen(); await new Promise(r => setTimeout(r, 400)); }
     try {
       currentChat = await api("/api/chats/" + encodeURIComponent(currentId) + "/clear", { method: "POST" });
@@ -1908,7 +2257,7 @@
     const cur = $("role-system").value.trim();
     rolePresets.forEach((p, i) => {
       const b = document.createElement("button"); b.type = "button";
-      b.className = "preset" + (p.prompt.trim() === cur ? " active" : "");
+      b.className = "preset" + (presetPrompt(p, i).trim() === cur ? " active" : "");
       b.textContent = p.name; b.dataset.i = i;
       el.appendChild(b);
     });
@@ -1916,8 +2265,9 @@
   $("btn-role").addEventListener("click", async () => {
     try {
       const d = await api("/api/settings");
+      syncGenPrefs(d);
       rolePresets = d.presets || [];
-      $("role-system").value = d.settings.system_prompt || "";
+      $("role-system").value = genPrefs.system_prompt;
       renderRolePresets();
       $("role-overlay").classList.add("show");
       $("role-system").focus();
@@ -1925,7 +2275,7 @@
   });
   $("role-presets").addEventListener("click", (e) => {
     const b = e.target.closest(".preset"); if (!b) return;
-    $("role-system").value = rolePresets[+b.dataset.i].prompt;
+    $("role-system").value = presetPrompt(rolePresets[+b.dataset.i], +b.dataset.i);
     renderRolePresets();
   });
   $("role-system").addEventListener("input", renderRolePresets);
@@ -1933,8 +2283,9 @@
   $("role-overlay").addEventListener("click", (e) => { if (e.target === $("role-overlay")) $("role-overlay").classList.remove("show"); });
   $("role-save").addEventListener("click", async () => {
     try {
-      await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ system_prompt: $("role-system").value }) });
+      const saved = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ system_prompt: $("role-system").value.trim() || (defaults ? defaults.system_prompt : "") }) });
+      syncGenPrefs({ settings: saved.settings, defaults: defaults });
       $("role-overlay").classList.remove("show");
       toast("Роль применена");
     } catch (e) { toast("Не удалось сохранить роль"); }
@@ -1952,15 +2303,18 @@
       b.classList.toggle("active", Math.abs(parseFloat(b.dataset.temp) - currentTemp) < 0.001);
     });
   }
+  let initialGenPrefs = null;
   async function loadTemp() {
-    try { const d = await api("/api/settings"); currentTemp = Number(d.settings.temperature); updateModes(); } catch (e) {}
+    initialGenPrefs = (async () => { try { const d = await api("/api/settings"); syncGenPrefs(d); } catch (e) {} })();
+    await initialGenPrefs;
+    initialGenPrefs = null;
   }
   document.querySelector(".modes").addEventListener("click", async (e) => {
     const b = e.target.closest(".mode"); if (!b) return;
     const t = parseFloat(b.dataset.temp);
     try {
-      const r = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ temperature: t }) });
-      currentTemp = Number(r.settings.temperature); updateModes();
+      const r = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ temperature: t, temperature_auto: false }) });
+      syncGenPrefs({ settings: r.settings, defaults: defaults });
       toast("Режим: " + b.textContent + ", temperature " + currentTemp);
     } catch (err) { toast("Не удалось переключить режим"); }
   });
@@ -1977,7 +2331,14 @@
   function runQuick(kind) {
     if (busy || !modelReady) return;
     if (!currentChat || !currentChat.messages.length || !currentChat.messages.some(m => m.role === "assistant")) { toast("Сначала получите ответ модели"); return; }
-    const p = QA_PROMPTS[kind]; if (!p) return;
+    const enPrompts = {
+      translate: "Translate the previous answer into Russian. If it is already in Russian, translate it into English. Output only the translation.",
+      shorten: "Shorten the previous answer, keeping the main points. Output only the shortened version.",
+      simple: "Explain the previous answer more simply, in plain language and with an example.",
+      proof: "Check the previous answer for factual, logical, spelling and code errors. List the errors and provide a corrected version. If there are no errors, say so.",
+      continue: "Continue the previous answer from where it ended, without repeating what has already been said."
+    };
+    const p = (QwenI18n.lang === "en" ? enPrompts : QA_PROMPTS)[kind]; if (!p) return;
     send({ text: p });
   }
   $("quick-bar").addEventListener("click", (e) => {
@@ -2016,15 +2377,67 @@
   }
 
   // ---------------- voice input
+  let sttInfo = null;
+  let sttStatusPromise = null;
+  let sttPollTimer = null;
+
+  async function refreshSttStatus() {
+    try {
+      const r = await fetch("/api/stt/status", { cache: "no-store" });
+      if (!r.ok) throw new Error("status");
+      const d = await r.json();
+      sttInfo = d;
+      const label = $("stt-engine-label"), status = $("stt-status");
+      const pr = d.progress || {};
+      if (!d.installed) {
+        label.textContent = "Браузер";
+        status.textContent = "Используется распознавание речи браузера (Web Speech API). Для офлайн-ввода установите faster-whisper через setup.bat.";
+      } else {
+        label.textContent = "faster-whisper · CPU, 0 МБ VRAM";
+        if (pr.state === "downloading") {
+          const pct = pr.total ? " " + Math.min(100, Math.round(pr.downloaded * 100 / pr.total)) + "%" : "";
+          status.textContent = (pr.message || "Скачиваю...") + pct;
+        } else if (pr.state === "loading" || pr.state === "transcribing") {
+          status.textContent = pr.message || "Распознаю речь...";
+        } else if (pr.state === "error") {
+          status.textContent = "Ошибка распознавания речи: " + (pr.message || "");
+        } else {
+          status.textContent = d.downloaded
+            ? "Модель " + d.model + " скачана. Русский и английский определяются автоматически."
+            : "Модель " + d.model + " скачается при первом голосовом вводе. Русский и английский определяются автоматически.";
+        }
+      }
+      return d;
+    } catch (e) {
+      sttInfo = null;
+      $("stt-engine-label").textContent = "Браузер";
+      $("stt-status").textContent = "Используется распознавание речи браузера (Web Speech API). Для офлайн-ввода установите faster-whisper через setup.bat.";
+      return null;
+    }
+  }
+
   (function setupMic() {
     const btn = $("btn-mic");
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     let rec = null, recording = false;
-    btn.addEventListener("click", () => {
+    let recorder = null, stream = null, state = "idle";
+
+    function reset() {
+      recording = false;
+      state = "idle";
+      btn.classList.remove("rec");
+      btn.disabled = false;
+      btn.removeAttribute("aria-busy");
+      btn.textContent = "Микрофон";
+    }
+    function releaseStream() {
+      if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    }
+    function browserStart() {
       if (!SR) { toast("Голосовой ввод недоступен в этом окне. Используйте Edge или Chrome с поддержкой распознавания речи"); return; }
       if (recording && rec) { rec.stop(); return; }
       rec = new SR();
-      rec.lang = "ru-RU";
+      rec.lang = QwenI18n.lang === "en" ? "en-US" : "ru-RU";
       rec.interimResults = true;
       rec.continuous = false;
       const base = input.value;
@@ -2039,9 +2452,97 @@
         const map = { "not-allowed": "Нет доступа к микрофону", "no-speech": "Речь не распознана", "network": "Распознавание речи недоступно без интернета", "audio-capture": "Микрофон не найден" };
         toast(map[e.error] || ("Ошибка распознавания: " + e.error));
       };
-      rec.onend = () => { recording = false; btn.classList.remove("rec"); btn.textContent = "Микрофон"; input.focus(); };
-      try { rec.start(); } catch (e) { toast("Не удалось включить микрофон"); }
+      rec.onend = () => { reset(); input.focus(); };
+      try { rec.start(); } catch (e) { reset(); toast("Не удалось включить микрофон"); }
+    }
+
+    async function finishRecording(chunks, mime) {
+      releaseStream();
+      recorder = null;
+      const blob = new Blob(chunks, { type: mime || "audio/webm" });
+      if (!blob.size) { reset(); toast("Речь не распознана"); return; }
+      state = "transcribing";
+      btn.classList.remove("rec");
+      btn.disabled = true;
+      btn.setAttribute("aria-busy", "true");
+      btn.textContent = "Распознаю речь...";
+      sttPollTimer = setInterval(refreshSttStatus, 800);
+      try {
+        const form = new FormData();
+        const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("wav") ? "wav" : blob.type.includes("mp4") ? "m4a" : "webm";
+        form.append("audio", blob, "recording." + ext);
+        const r = await fetch("/api/stt", { method: "POST", body: form });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || ("HTTP " + r.status));
+        if (d.text) {
+          const base = input.value;
+          input.value = (base ? base.replace(/\s+$/, "") + " " : "") + d.text;
+          autoGrow(); updateButtons();
+        } else {
+          toast("Речь не распознана");
+        }
+      } catch (e) {
+        toast("Ошибка распознавания речи: " + (e.message || String(e)));
+      } finally {
+        clearInterval(sttPollTimer); sttPollTimer = null;
+        reset(); input.focus(); refreshSttStatus();
+      }
+    }
+
+    btn.addEventListener("click", async () => {
+      if (state === "recording" && recorder) {
+        state = "stopping";
+        try { recorder.stop(); } catch (e) { releaseStream(); reset(); }
+        return;
+      }
+      if (state !== "idle") return;
+      if (recording && rec) { rec.stop(); return; }
+
+      const canRecord = typeof window.MediaRecorder !== "undefined" && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function";
+      if (!canRecord) { browserStart(); return; }
+
+      // Use cached status so the browser fallback can start during the user gesture.
+      let info = sttInfo;
+      if (!info && sttStatusPromise) {
+        state = "starting";
+        info = await sttStatusPromise;
+        state = "idle";
+      }
+      if (!info || !info.installed) { browserStart(); refreshSttStatus(); return; }
+
+      state = "starting";
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (e) {
+        releaseStream(); reset();
+        toast(e && e.name === "NotFoundError" ? "Микрофон не найден" : "Нет доступа к микрофону");
+        return;
+      }
+      try {
+        const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg", "audio/mp4"];
+        const mime = types.find(t => typeof MediaRecorder.isTypeSupported === "function" && MediaRecorder.isTypeSupported(t));
+        recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        const chunks = [];
+        const current = recorder;
+        current.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+        current.onstop = () => finishRecording(chunks, current.mimeType || mime || "audio/webm");
+        current.onerror = () => {
+          current.onstop = null;
+          releaseStream(); recorder = null; reset();
+          toast("Не удалось включить микрофон");
+        };
+        current.start();
+        state = "recording";
+        btn.classList.add("rec");
+        btn.textContent = "Стоп запись";
+        toast("Говорите, слушаю");
+      } catch (e) {
+        releaseStream(); recorder = null; reset();
+        browserStart();
+      }
     });
+    window.addEventListener("pagehide", releaseStream);
+    sttStatusPromise = refreshSttStatus();
   })();
 
   // ---------------- drag & drop overlay + pdf
@@ -2162,7 +2663,7 @@
   $("skills-body").addEventListener("click", async (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.del) {
-      if (!confirm("Удалить навык " + b.dataset.del + "?")) return;
+      if (!confirm(QwenI18n.tr("Удалить навык " + b.dataset.del + "?"))) return;
       skillsApi({ action: "delete", name: b.dataset.del }).catch(() => toast("Не удалось удалить"));
     } else if (b.dataset.edit) {
       const sk = (skillsData.skills || []).find(x => x.name === b.dataset.edit); if (!sk) return;
@@ -2485,7 +2986,7 @@
     const b = e.target.closest("[data-del-model]");
     if (!b) return;
     const fn = b.dataset.delModel;
-    if (!confirm("Удалить файл модели " + fn + "?")) return;
+    if (!confirm(QwenI18n.tr("Удалить файл модели " + fn + "?"))) return;
     try {
       const r = await api("/api/models/" + encodeURIComponent(fn), { method: "DELETE" });
       if (!r.ok) { toast(r.message || "Не удалось удалить"); return; }
@@ -2515,7 +3016,7 @@
         st.innerHTML = 'Доступна новая версия <strong>v' + esc(r.latest) + '</strong> (установлена v' + esc(r.current) + '). <a href="' + esc(r.release_url) + '" target="_blank" rel="noopener">Что нового</a>';
         applyBtn.style.display = "";
       } else {
-        st.textContent = "Установлена актуальная версия (v" + (r.current || "1.1.0") + ").";
+        st.textContent = "Установлена актуальная версия (v" + (r.current || "1.2.0") + ").";
       }
     } catch (e) {
       st.textContent = "Ошибка проверки обновлений";
