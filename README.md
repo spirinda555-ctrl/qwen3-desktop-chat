@@ -1,108 +1,128 @@
+**English** | [Русский](README.ru.md)
+
 <div align="center">
 
-# Qwen3-4B Desktop Chat
+# Qwen3 Desktop Chat
 
-**Локальный ИИ-чат для Qwen3-4B: быстрый llama.cpp (GGUF), автоподстройка под любую видеокарту, работа без интернета.**
+**A lightweight local AI chat for your PC. Runs Qwen3 and other GGUF models offline, with no Docker and no API keys.**
 
-[![Windows / Linux](https://img.shields.io/badge/Windows%20%2F%20Linux-0078D4?logo=windows&logoColor=white)](#быстрый-старт-в-1-клик-windows)
-[![llama.cpp + Transformers](https://img.shields.io/badge/llama.cpp%20%2B%20Transformers-4B5563)](#что-умеет-приложение)
-[![CUDA / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#автоадаптация-под-видеокарты)
+[![v1.1.0](https://img.shields.io/badge/release-v1.1.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.1.0)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows&logoColor=white)](#quick-start-windows)
+[![CUDA / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#hardware-adaptation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-<img src="docs/preview.png" alt="Интерфейс Qwen3-4B Desktop Chat: проекты, подсветка кода, поиск в сети и индикатор VRAM" width="960">
+<img src="docs/demo.gif" alt="Qwen3 Desktop Chat streaming code, previewing HTML, showing VRAM usage and opening the model manager" width="960">
 
 </div>
 
-<details>
-<summary><b>English</b></summary>
+Qwen3 Desktop Chat puts a fast **llama.cpp (GGUF)** engine, document search, web search, image understanding and offline speech into one simple app. The application download is under 1 MB; the AI engine and models are downloaded during setup. It automatically configures itself for NVIDIA, AMD and Intel GPUs, or runs on the CPU.
 
-### Overview
+## Comparison
 
-Qwen3-4B Desktop Chat is a local desktop chat app for **Qwen3-4B-Instruct-2507**. It runs fully offline on your own PC and opens in a browser app window. Two engines are available: fast **llama.cpp (GGUF)** and **Hugging Face Transformers**. On startup the app detects your hardware (NVIDIA CUDA, AMD/Intel Vulkan, or CPU only), picks GPU layers, context size and precision, and falls back to GPU+CPU or CPU instead of crashing when memory runs out. A live VRAM indicator warns you when video memory is almost full.
+| Feature | Qwen3 Desktop Chat | LM Studio | Ollama + Open WebUI |
+|---|---|---|---|
+| Initial app download | **< 1 MB** (app only) | Larger desktop installer | Two separate applications |
+| Docker | **Not required** | Not required | Commonly used for Open WebUI; native installs also exist |
+| Built-in web search | **Yes**, no API key | Available through integrations | Yes, requires configuration |
+| Projects with document RAG | **Yes**, built-in BM25 search | Document chat | Knowledge collections |
+| Automatic GPU setup and VRAM warnings | **Yes**, with fallback to GPU+CPU or CPU | Automatic GPU offloading | Ollama detects GPUs |
+| OpenAI-compatible API | **Yes**, built in | Yes | Yes, through Ollama |
+| Offline Piper speech | **Yes**, Russian and English on CPU | Available through extensions | Available through TTS configuration |
+| Vision | **Yes**, Qwen2.5-VL with automatic mmproj pairing | Yes, with vision models | Yes, with vision models |
 
-Also included: built-in **GGUF Model Manager** (curated catalog + any Hugging Face `.gguf` URL with live progress bar), **Vision mode** (`Qwen2.5-VL-3B` with `--mmproj` for screenshots and photos), **1-click GitHub Auto-Updater** (preserves your chats, projects and models), web search without API keys, projects with a knowledge base, offline code highlighting with HTML/SVG/Mermaid preview, text-to-speech for answers, voice input, 17 built-in skills, and reading of DOCX, XLSX, PPTX, PDF, ZIP, CSV, code and image files.
+## Quick start (Windows)
 
-### Quick Start (Windows)
+**Python 3.11+ is required.** During Python installation, enable **Add Python to PATH**.
 
-1. Download the repository (**Code → Download ZIP**, then unzip) or run `git clone https://github.com/spirinda555-ctrl/qwen3-desktop-chat.git`.
-2. Run **`setup.bat`**. It detects your GPU, downloads the matching `llama-server` build (CUDA / Vulkan / CPU), downloads `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` into `models/`, creates `.venv` and adds a desktop shortcut. Python 3.11+ is required.
-3. Start the app from the **Qwen3-4B Chat** shortcut or with `run-chat-app.bat`.
+### Option 1: Windows installer
 
-Manual start:
+1. Download **[qwen3-desktop-chat-setup-v1.1.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.1.0/qwen3-desktop-chat-setup-v1.1.0.exe)**.
+2. Run it. The app installs for the current user into %LOCALAPPDATA%\Qwen3-Desktop-Chat and does not require administrator rights.
+3. Leave **Run initial setup now** checked on the last page. Setup detects your GPU, downloads the matching llama.cpp build and downloads Qwen3-4B-Instruct-2507-Q4_K_M.gguf (about 2.5 GB).
+4. Launch **Qwen3-4B Chat** from the desktop or Start menu.
 
-```bash
+The installer is not code-signed, so Windows SmartScreen may show a warning.
+
+### Option 2: ZIP archive
+
+1. Download and extract **[qwen3-desktop-chat-v1.1.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.1.0/qwen3-desktop-chat-v1.1.0.zip)**.
+2. Run **setup.bat**.
+3. Launch the app from the **Qwen3-4B Chat** shortcut or **run-chat-app.bat**.
+
+### Manual start (Windows / Linux)
+
+Place a GGUF model in models/ and install llama-server in llama-bin/ or add it to PATH.
+
+~~~bash
+git clone https://github.com/spirinda555-ctrl/qwen3-desktop-chat.git
+cd qwen3-desktop-chat
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
 python qwen_app.py
-```
+~~~
 
-</details>
+On Linux, use .venv/bin/pip and .venv/bin/python. PyTorch and Transformers are only needed for the optional Transformers engine; setup.bat installs just Pillow for the default GGUF engine.
 
-Локальное десктопное приложение чата для **Qwen3-4B-Instruct-2507** на Windows (и Linux) — полностью автономное, с поддержкой сверхбыстрого движка **llama.cpp (GGUF)** и **Hugging Face Transformers**, автоадаптацией под любую видеокарту или CPU, веб-поиском, проектами, подсветкой кода и озвучкой ответов.
+## Features
 
-## Что умеет приложение
+- **Two engines:** fast llama.cpp for GGUF models and optional Hugging Face Transformers with automatic precision selection (4-bit NF4, 8-bit, bf16, fp16 or CPU).
+- **Automatic hardware setup:** detects the GPU, VRAM, RAM and CPU, selects GPU layers and context size, and falls back to a hybrid GPU+CPU mode or CPU if memory is insufficient. A live VRAM indicator warns when video memory is running low.
+- **GGUF model manager:** download models from a curated list or any direct Hugging Face .gguf URL, with progress, cancellation and deletion.
+- **Vision:** reads screenshots, notes and photos with Qwen2.5-VL-3B and its mmproj file.
+- **Web search:** optional search without an API key, with clickable sources.
+- **Projects and files:** attach documents to projects and retrieve relevant passages with BM25. Supports DOCX, XLSX, PPTX, PDF, ZIP, CSV, code and images.
+- **Code highlighting and preview:** offline syntax highlighting and live previews for HTML, SVG and Mermaid.
+- **Offline speech:** Piper reads answers in Russian or English, detects the language automatically and uses no VRAM. The engine and each voice (about 63 MB) are downloaded on first use. If Piper is unavailable, the app falls back to browser speech. Voice input is also supported.
+- **OpenAI-compatible API:** connect VS Code, Obsidian and other local clients.
+- **One-click updates:** checks GitHub Releases and updates the app while preserving chats, projects and models.
+- **17 built-in skills**, system tray and the **Ctrl+Alt+Q** hotkey.
 
-- **Два движка на выбор:**
-  - **llama.cpp (GGUF)** — быстрый старт за 2–4 секунды и генерация 35–60+ ток/с на современных GPU (NVIDIA CUDA, AMD/Intel Vulkan) или CPU.
-  - **Transformers (HF)** — поддержка папок Hugging Face с автоматическим подбором точности (4-bit NF4 / 8-bit / bf16 / fp16 / CPU).
-- **Автоадаптация под железо ПК:**
-  - Автоматически определяет видеокарту (NVIDIA / AMD / Intel / CPU), объём VRAM, RAM и потоки CPU.
-  - Подбирает оптимальные параметры запуска (`-ngl`, `--ctx-size`, `flash-attn`, `bf16/fp16`) и автоматически снижает нагрузку (фолбэк на GPU+CPU или CPU) при нехватке памяти.
-  - **Мониторинг и защита от переполнения VRAM:** индикатор занятой видеопамяти в реальном времени (подсветка при ≥80% и ≥90%) и предупреждение при ≥85% с выбором: *«Продолжить»*, *«Экономный режим (GPU+CPU)»* или *«Выгрузить модель»*.
-- **Поиск в сети (без API-ключей):** кнопка *«Поиск в сети»* рядом с полем ввода подтягивает свежие результаты из интернета и добавляет кликабельные ссылки на источники.
-- **Проекты с базой знаний:** папки проектов со своими системными правилами и прикреплёнными документами (автоматический BM25-поиск по релевантным фрагментам).
-- **Подсветка кода и живое превью:** офлайн-подсветка синтаксиса (Python, JS/TS, HTML, CSS, JSON, Bash/PowerShell, C/C++, SQL) и кнопка **«Превью»** для `html`, `svg` и `mermaid` диаграмм прямо в окне чата.
-- **Озвучка ответов (TTS) и голосовой ввод:** кнопка *«Прослушать»* через встроенный синтез речи браузера/Windows (0 МБ VRAM).
-- **Менеджер GGUF-моделей прямо в приложении:** кнопка **«Модели»** в шапке — проверенный каталог (Qwen3-4B, Qwen2.5-VL-3B Vision, Qwen3-8B, DeepSeek-R1-7B) или любая прямая ссылка `.gguf` с Hugging Face, живой прогресс-бар, отмена и удаление.
-- **Зрение (Vision — скриншоты и фото):** автоматическая связка Vision-моделей с `mmproj*.gguf` в `llama-server`, миниатюры картинок в чате и распознавание скриншотов, конспектов и текста на изображениях.
-- **Автообновление с GitHub в 1 клик:** кнопка *«Проверить обновления»* в Настройках — сверяет версию с GitHub Releases и обновляет только файлы кода (с резервной копией `.bak`), не трогая чаты, проекты и модели.
-- **17 встроенных навыков** с автоподбором и закреплением, умное чтение файлов (DOCX, XLSX, PPTX, PDF, ZIP, CSV, код, изображения), 3 режима генерации, системный трей и горячая клавиша `Ctrl+Alt+Q`.
+## OpenAI-compatible API
 
-## Автоадаптация под видеокарты
+Base URL: **http://127.0.0.1:7860/v1**
 
-| Оборудование | Движок `llama.cpp` (GGUF) | Движок `transformers` |
+- GET /v1/models lists available local models.
+- POST /v1/chat/completions supports streaming, temperature, max_tokens and image_url content for vision models.
+- In **Continue**, use the OpenAI provider and set apiBase. In **Cline**, choose **OpenAI Compatible**. In **Obsidian**, use a plugin that supports an OpenAI-compatible provider.
+- No API key is required. If a client asks for one, enter local. The server listens only on 127.0.0.1.
+
+~~~bash
+curl http://127.0.0.1:7860/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"gguf-qwen3-4b\",\"messages\":[{\"role\":\"user\",\"content\":\"Hello!\"}],\"stream\":true}"
+~~~
+
+## Benchmark
+
+| Hardware | Model | Result |
 |---|---|---|
-| NVIDIA / AMD ≥ 12 ГБ VRAM | `-ngl 99`, `ctx 16384`, Flash-Attn | 8-bit / bf16 (cc ≥ 8.0) или fp16 |
-| GPU 8–11 ГБ VRAM | `-ngl 99`, `ctx 12288`, Flash-Attn | 4-bit NF4 (bf16 / fp16) |
-| GPU 6–7 ГБ VRAM (напр. RTX 4050) | `-ngl 99`, `ctx 8192`, Flash-Attn | 4-bit NF4 (bf16 / fp16) |
-| GPU 4–5 ГБ VRAM (напр. GTX 1650) | `-ngl 28` (гибрид GPU+CPU), `ctx 4096` | 4-bit NF4 `fp16` |
-| < 4 ГБ VRAM или только CPU | `-ngl 0`, `ctx 4096`, многопоточный CPU | CPU `float32` (без `bitsandbytes`) |
+| NVIDIA GeForce RTX 4050 Laptop, 6 GB VRAM | Qwen3-4B-Instruct-2507 Q4_K_M (GGUF, llama.cpp CUDA) | **About 53 tokens/s** |
 
-## Быстрый старт в 1 клик (Windows)
+Actual speed depends on context length, drivers and hardware.
 
-1. Скачайте репозиторий (кнопка **Code → Download ZIP** и распакуйте, либо `git clone`).
-2. Запустите **`setup.bat`**.
-   Установщик сам определит вашу видеокарту (NVIDIA → CUDA, AMD/Intel → Vulkan, без GPU → CPU), скачает нужную сборку `llama-server`, загрузит модель `Qwen3-4B-Instruct-2507-Q4_K_M.gguf` в `models/`, настроит `.venv` и создаст ярлык на Рабочем столе.
-3. Запустите приложение через ярлык **Qwen3-4B Chat** или `run-chat-app.bat`.
+## Hardware adaptation
 
-## Ручной запуск
+| Hardware | llama.cpp (GGUF) | Transformers |
+|---|---|---|
+| NVIDIA / AMD, ≥ 12 GB VRAM | -ngl 99, context 16384, Flash Attention | 8-bit / bf16 (compute capability ≥ 8.0) or fp16 |
+| GPU, 8–11 GB VRAM | -ngl 99, context 12288, Flash Attention | 4-bit NF4 (bf16 / fp16) |
+| GPU, 6–7 GB VRAM (e.g. RTX 4050) | -ngl 99, context 8192, Flash Attention | 4-bit NF4 (bf16 / fp16) |
+| GPU, 4–5 GB VRAM (e.g. GTX 1650) | -ngl 28 (hybrid GPU+CPU), context 4096 | 4-bit NF4 fp16 |
+| < 4 GB VRAM or CPU only | -ngl 0, context 4096, multithreaded CPU | CPU float32 |
 
-```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-python qwen_app.py
-```
+## Environment variables
 
-Переменные окружения (опционально):
-- `QWEN_PORT` — порт локального сервера (по умолчанию `7860`, `llama-server` использует `PORT + 1`).
-- `QWEN_MODELS_DIR` — дополнительная папка с `.gguf` файлами или HF-моделями.
-- `QWEN_LLAMA_SERVER` — явный путь к бинарнику `llama-server`.
+- QWEN_PORT — local server port (default 7860; llama-server uses the next port).
+- QWEN_MODELS_DIR — additional folder containing GGUF files or Hugging Face models.
+- QWEN_LLAMA_SERVER — explicit path to the llama-server binary.
 
-## Структура проекта
+## Building the Windows installer
 
-```text
-qwen_app.py          # Локальный HTTP/SSE-сервер, движки llama.cpp и transformers, автоадаптация железа, веб-поиск, проекты
-qwen_ui.html         # Веб-интерфейс (без внешних CDN): подсветка кода, превью HTML/SVG/Mermaid, TTS, мониторинг VRAM
-setup.bat            # Установщик в 1 клик с автоопределением GPU (CUDA / Vulkan / CPU)
-run-chat-app.bat     # Быстрый запуск приложения
-launch_qwen_app.vbs  # Тихий запуск без консольного окна
-skills/              # 17 встроенных навыков (Markdown с триггерами)
-docs/preview.png     # Скриншот интерфейса
-models/              # Локальные модели (.gguf и/или HF-папки, не хранятся в git)
-llama-bin/           # Бинарник llama-server (не хранится в git)
-```
+~~~bash
+python installer/build.py
+~~~
 
-## Лицензия
+Requires NSIS (makensis). The script creates both the installer and the ZIP archive in the installer output directory.
 
-MIT — см. [LICENSE](LICENSE).
+## License
+
+[MIT](LICENSE). Downloaded models and voices are subject to their own licenses.

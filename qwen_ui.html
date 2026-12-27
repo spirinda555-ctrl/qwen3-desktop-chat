@@ -459,6 +459,21 @@
   .update-status{margin-top:6px;font-size:12px;color:var(--muted);line-height:1.4}
   .update-actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 
+    #topbar { gap: 8px; padding: 0 14px; }
+  #topbar .title { flex: 1 1 0; min-width: 0; }
+  #topbar .meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .top-actions { flex: none; }
+  .top-btn { white-space: nowrap; }
+  @media (max-width: 1400px) { #topbar .meta { display: none; } }
+  #settings-overlay .modal { max-height: calc(100vh - 32px); overflow-y: auto; box-sizing: border-box; }
+  #settings-overlay .modal-actions { position: sticky; bottom: -24px; background: var(--panel); padding: 12px 0 12px; margin-bottom: -12px; z-index: 1; }
+.integration-box{line-height:1.45}
+  .integration-title{font-weight:600;font-size:13px;margin-bottom:7px;color:var(--text)}
+  .integration-box code{font-size:12px;overflow-wrap:anywhere}
+  .integration-hint{margin-top:6px;color:var(--muted);font-size:12px}
+  .integration-hint div+div{margin-top:3px}
+  .mini.tts-loading::before{content:"";display:inline-block;width:9px;height:9px;margin-right:5px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:-1px;animation:tts-spin .7s linear infinite}
+  @keyframes tts-spin{to{transform:rotate(360deg)}}
 </style>
 </head>
 <body>
@@ -588,9 +603,28 @@
       </div>
     </div>
     <div class="hw-box" id="set-hw-info">Определяю железо...</div>
+    <div class="update-box integration-box" id="openai-api-box">
+      <div class="integration-title">OpenAI API (VS Code / Obsidian / боты)</div>
+      <div class="update-row">
+        <span>Base URL: <code id="openai-base-url">http://127.0.0.1:7860/v1</code></span>
+        <button type="button" class="btn" id="btn-copy-openai">Копировать</button>
+      </div>
+      <div class="integration-hint">
+        <div>Модель: <code>gguf-qwen3-4b</code> · для изображений: <code id="openai-vision-model">Qwen2.5-VL-3B</code>. API-ключ не нужен (если клиент требует, введите <code>local</code>).</div>
+        <div><strong>Continue:</strong> провайдер OpenAI, укажите apiBase и модель. <strong>Cline:</strong> OpenAI Compatible, Base URL и Model ID.</div>
+        <div><strong>Obsidian:</strong> в плагине Copilot или другом ИИ-плагине выберите OpenAI-совместимый провайдер и вставьте Base URL.</div>
+      </div>
+    </div>
+    <div class="update-box integration-box" id="tts-settings-box">
+      <div class="update-row">
+        <span class="integration-title" style="margin:0">Оффлайн-озвучка</span>
+        <span id="tts-engine-label">Проверяю...</span>
+      </div>
+      <div class="update-status" id="tts-status">Проверяю состояние...</div>
+    </div>
     <div class="update-box" id="update-box">
       <div class="update-row">
-        <span>Версия приложения: <strong id="app-version-label">v1.0.0</strong></span>
+        <span>Версия приложения: <strong id="app-version-label">v1.1.0</strong></span>
         <button type="button" class="btn" id="btn-check-update">Проверить обновления</button>
       </div>
       <div class="update-status" id="update-status"></div>
@@ -1449,33 +1483,180 @@
       .trim();
   }
 
+  let ttsAudio = null;
+  let ttsUrl = null;
+  let ttsController = null;
+  let ttsSession = 0;
+  let ttsPoll = null;
+
+  async function refreshTtsStatus() {
+    const label = $("tts-engine-label");
+    const status = $("tts-status");
+    try {
+      const r = await fetch("/api/tts/status", { cache: "no-store" });
+      if (!r.ok) throw new Error("status");
+      const d = await r.json();
+      const pr = d.progress || {};
+      if (!d.available || (pr.state === "error" && !d.installed)) {
+        label.textContent = "Браузер";
+        status.textContent = "Используется синтез речи браузера (Web Speech API).";
+        return d;
+      }
+      label.textContent = "Piper · CPU, 0 МБ VRAM";
+      if (pr.state === "downloading") {
+        const pct = pr.total ? " " + Math.min(100, Math.round(pr.downloaded * 100 / pr.total)) + "%" : "";
+        status.textContent = (pr.message || "Скачиваю...") + pct;
+      } else {
+        const ru = d.voices && d.voices.ru && d.voices.ru.downloaded;
+        const en = d.voices && d.voices.en && d.voices.en.downloaded;
+        status.textContent = "Русский: " + (ru ? "скачан" : "скачается при первом прослушивании") +
+          " · Английский: " + (en ? "скачан" : "скачается при первом прослушивании") +
+          ". Язык определяется автоматически; если Piper недоступен, используется голос браузера.";
+      }
+      return d;
+    } catch (e) {
+      label.textContent = "Браузер";
+      status.textContent = "Используется синтез речи браузера (Web Speech API).";
+      return null;
+    }
+  }
+
   function stopTts() {
+    ttsSession++;
+    if (ttsPoll) { clearInterval(ttsPoll); ttsPoll = null; }
+    if (ttsController) { try { ttsController.abort(); } catch (e) {} ttsController = null; }
+    if (ttsAudio) {
+      try { ttsAudio.onended = null; ttsAudio.onerror = null; ttsAudio.pause(); ttsAudio.removeAttribute("src"); ttsAudio.load(); } catch (e) {}
+      ttsAudio = null;
+    }
+    if (ttsUrl) { URL.revokeObjectURL(ttsUrl); ttsUrl = null; }
     try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
     if (currentSpeakingBtn) {
       currentSpeakingBtn.textContent = "Прослушать";
-      currentSpeakingBtn.classList.remove("speaking");
+      currentSpeakingBtn.classList.remove("speaking", "tts-loading");
+      currentSpeakingBtn.removeAttribute("aria-busy");
       currentSpeakingBtn = null;
     }
   }
 
-  function toggleTts(btn, text) {
-    if (!("speechSynthesis" in window)) { toast("Озвучка не поддерживается браузером"); return; }
+  function speakBrowser(btn, clean, session) {
+    if (session !== ttsSession) return;
+    if (!("speechSynthesis" in window)) {
+      stopTts();
+      toast("Озвучка не поддерживается браузером");
+      return;
+    }
+    btn.classList.remove("tts-loading");
+    btn.removeAttribute("aria-busy");
+    btn.textContent = "Стоп";
+    try {
+      const u = new SpeechSynthesisUtterance(clean);
+      const cyr = (clean.match(/[А-Яа-яЁё]/g) || []).length;
+      const lat = (clean.match(/[A-Za-z]/g) || []).length;
+      const lang = (lat && cyr < lat * 0.5) ? "en" : "ru";
+      const voices = window.speechSynthesis.getVoices() || [];
+      const v = voices.find(v => (v.lang || "").toLowerCase().startsWith(lang));
+      if (v) u.voice = v;
+      u.lang = v ? v.lang : (lang === "en" ? "en-US" : "ru-RU");
+      u.onend = () => { if (session === ttsSession) stopTts(); };
+      u.onerror = () => { if (session === ttsSession) stopTts(); };
+      window.speechSynthesis.speak(u);
+    } catch (e) { stopTts(); }
+  }
+
+  async function toggleTts(btn, text) {
     if (currentSpeakingBtn === btn) { stopTts(); return; }
     stopTts();
     const clean = cleanForTts(text);
     if (!clean) return;
-    const u = new SpeechSynthesisUtterance(clean);
-    const voices = window.speechSynthesis.getVoices() || [];
-    const ru = voices.find(v => (v.lang || "").toLowerCase().startsWith("ru"));
-    if (ru) u.voice = ru;
-    u.lang = ru ? ru.lang : "ru-RU";
-    u.onend = () => { if (currentSpeakingBtn === btn) stopTts(); };
-    u.onerror = () => { if (currentSpeakingBtn === btn) stopTts(); };
+    const session = ttsSession;
     currentSpeakingBtn = btn;
     btn.textContent = "Стоп";
-    btn.classList.add("speaking");
-    window.speechSynthesis.speak(u);
+    btn.classList.add("speaking", "tts-loading");
+    btn.setAttribute("aria-busy", "true");
+    ttsController = new AbortController();
+    ttsPoll = setInterval(async () => {
+      const d = await refreshTtsStatus();
+      if (session !== ttsSession || !d) return;
+      const pr = d.progress || {};
+      if (pr.state === "downloading") {
+        const pct = pr.total ? " " + Math.min(100, Math.round(pr.downloaded * 100 / pr.total)) + "%" : "";
+        btn.textContent = "Стоп · загрузка" + pct;
+      } else {
+        btn.textContent = "Стоп";
+      }
+    }, 1000);
+    let fallback = false;
+    try {
+      const r = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text, lang: "auto" }),
+        signal: ttsController.signal
+      });
+      if (!r.ok) throw new Error("tts");
+      const blob = await r.blob();
+      if (session !== ttsSession) return;
+      if (!blob.size) throw new Error("empty audio");
+      ttsUrl = URL.createObjectURL(blob);
+      const audio = new Audio(ttsUrl);
+      ttsAudio = audio;
+      audio.onended = () => { if (session === ttsSession) stopTts(); };
+      audio.onerror = () => { if (session === ttsSession) speakBrowser(btn, clean, session); };
+      await audio.play();
+      if (session !== ttsSession) return;
+      btn.textContent = "Стоп";
+      btn.classList.remove("tts-loading");
+      btn.removeAttribute("aria-busy");
+    } catch (e) {
+      if (session !== ttsSession) return;
+      fallback = true;
+    } finally {
+      if (session === ttsSession) {
+        if (ttsPoll) { clearInterval(ttsPoll); ttsPoll = null; }
+        ttsController = null;
+        refreshTtsStatus();
+      }
+    }
+    if (fallback) speakBrowser(btn, clean, session);
   }
+
+  async function refreshIntegrationSettings() {
+    const port = location.port || "7860";
+    $("openai-base-url").textContent = "http://127.0.0.1:" + port + "/v1";
+    refreshTtsStatus();
+    try {
+      const r = await fetch("/v1/models", { cache: "no-store" });
+      if (!r.ok) return;
+      const d = await r.json();
+      const v = (d.data || []).find(m => m.vision);
+      $("openai-vision-model").textContent = v ? v.id : "Qwen2.5-VL-3B (скачайте через «Модели»)";
+    } catch (e) {}
+  }
+
+  $("btn-copy-openai").addEventListener("click", async () => {
+    const value = $("openai-base-url").textContent.trim();
+    const btn = $("btn-copy-openai");
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(value);
+      } else {
+        throw new Error("clipboard");
+      }
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (!ok) { toast("Не удалось скопировать"); return; }
+    }
+    btn.textContent = "Скопировано";
+    setTimeout(() => { btn.textContent = "Копировать"; }, 1500);
+  });
 
   // settings
   async function openSettings() {
@@ -1502,6 +1683,7 @@
       presets = d.presets || [];
       renderPresets();
       $("settings-overlay").classList.add("show");
+      refreshIntegrationSettings();
     } catch (e) { toast("Не удалось загрузить настройки"); }
   }
   $("btn-settings").addEventListener("click", openSettings);
@@ -2333,7 +2515,7 @@
         st.innerHTML = 'Доступна новая версия <strong>v' + esc(r.latest) + '</strong> (установлена v' + esc(r.current) + '). <a href="' + esc(r.release_url) + '" target="_blank" rel="noopener">Что нового</a>';
         applyBtn.style.display = "";
       } else {
-        st.textContent = "Установлена актуальная версия (v" + (r.current || "1.0.0") + ").";
+        st.textContent = "Установлена актуальная версия (v" + (r.current || "1.1.0") + ").";
       }
     } catch (e) {
       st.textContent = "Ошибка проверки обновлений";

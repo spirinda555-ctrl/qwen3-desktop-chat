@@ -31,7 +31,7 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, quote_plus, parse_qs, unquote
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "spirinda555-ctrl/qwen3-desktop-chat"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HERETIC_MODEL_PATH = os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507-heretic")
@@ -4521,7 +4521,7 @@ def delete_local_model_file(filename):
 # ---------------------------------------------------------------- auto-updater (GitHub Releases)
 _ALLOWED_UPDATE_ROOT_FILES = {
     "qwen_app.py", "qwen_ui.html", "setup.bat", "run-chat-app.bat",
-    "launch_qwen_app.vbs", "requirements.txt", "README.md", "LICENSE", "qwen_app.ico",
+    "launch_qwen_app.vbs", "requirements.txt", "README.md", "README.ru.md", "LICENSE", "qwen_app.ico",
 }
 
 
@@ -4642,20 +4642,882 @@ def _restart_app_async():
     def _do():
         time.sleep(0.5)
         try:
-            _stop_llama_server()
-        except Exception:
-            pass
-        try:
-            args = [sys.executable, os.path.abspath(__file__)] + sys.argv[1:]
-            subprocess.Popen(args, cwd=BASE_DIR, creationflags=_no_window_flags())
+            waiter = "import os, sys, time, subprocess\npid = int(sys.argv[1])\nif os.name == 'nt':\n    import ctypes\n    k = ctypes.WinDLL('kernel32', use_last_error=True)\n    k.OpenProcess.restype = ctypes.c_void_p\n    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]\n    k.CloseHandle.argtypes = [ctypes.c_void_p]\n    h = k.OpenProcess(0x00100000, False, pid)\n    if h:\n        k.WaitForSingleObject(h, 30000)\n        k.CloseHandle(h)\nelse:\n    for _ in range(300):\n        try:\n            os.kill(pid, 0)\n        except OSError:\n            break\n        time.sleep(0.1)\ntime.sleep(0.3)\nflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0\nsubprocess.Popen([sys.executable] + sys.argv[2:], cwd=os.path.dirname(os.path.abspath(sys.argv[2])), creationflags=flags)"
+            subprocess.Popen([sys.executable, "-c", waiter, str(os.getpid()), os.path.abspath(__file__)] + sys.argv[1:],
+                             cwd=BASE_DIR, creationflags=_no_window_flags())
         except Exception as e:
             log(f"Ошибка перезапуска: {e}")
         shutdown_later()
     threading.Thread(target=_do, daemon=True).start()
 
 
-class Handler(BaseHTTPRequestHandler):
-    server_version = "QwenChat/1.0"
+# ---------------------------------------------------------------- OpenAI-compatible API
+import math as _math
+import base64 as _base64
+import queue as _queue
+
+_openai_serial = threading.Lock()
+
+
+class _ApiError(Exception):
+    def __init__(self, status, message, code="invalid_request_error", param=None):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.code = code
+        self.param = param
+
+
+def _openai_models():
+    active = selected_model_id()
+    data = []
+    for m in discover_models():
+        if not m["available"]:
+            continue
+        data.append({
+            "id": m["id"],
+            "object": "model",
+            "created": 0,
+            "owned_by": "local",
+            "name": m["label"],
+            "backend": m["backend"],
+            "vision": bool(m.get("vision")),
+            "active": m["id"] == active,
+        })
+    data.sort(key=lambda m: not m["active"])
+    return {"object": "list", "data": data}
+
+
+def _openai_resolve_model(requested):
+    if requested is None or requested == "":
+        return None
+    if not isinstance(requested, str):
+        raise _ApiError(400, "'model' must be a string.", param="model")
+    if requested.lower() in ("auto", "default", "local"):
+        return None
+    models = [m for m in discover_models() if m["available"]]
+    low = requested.strip().lower()
+    for m in models:
+        names = {m["id"].lower(), m["label"].lower()}
+        if m["path"]:
+            base = os.path.basename(m["path"])
+            names.add(base.lower())
+            if base.lower().endswith(".gguf"):
+                names.add(base[:-5].lower())
+        if low in names:
+            return m["id"]
+    raise _ApiError(404, f"The model '{requested}' does not exist locally. See GET /v1/models.",
+                    code="model_not_found", param="model")
+
+
+def _openai_image_url(part):
+    img = part.get("image_url")
+    url = img.get("url") if isinstance(img, dict) else img
+    if not isinstance(url, str) or not url:
+        raise _ApiError(400, "image_url must contain a URL.", param="messages")
+    if url.startswith("data:image/"):
+        try:
+            head, b64 = url.split(",", 1)
+            if ";base64" not in head:
+                raise ValueError("not base64")
+            raw = _base64.b64decode(b64, validate=False)
+            if not raw:
+                raise ValueError("empty")
+        except Exception:
+            raise _ApiError(400, "Invalid base64 image.", param="messages")
+        return url
+    parsed = urlparse(url)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": f"qwen3-desktop-chat/{APP_VERSION}"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                raw = r.read(20 * 1024 * 1024 + 1)
+            if len(raw) > 20 * 1024 * 1024:
+                raise ValueError("image too large")
+            if not ctype.startswith("image/"):
+                raise ValueError("URL did not return an image")
+            return f"data:{ctype};base64," + _base64.b64encode(raw).decode("ascii")
+        except Exception as e:
+            raise _ApiError(400, f"Could not load image: {e}", param="messages")
+    raise _ApiError(400, "Images must be base64 data URIs or http(s) URLs.", param="messages")
+
+
+def _openai_number(body, key, default, lo, hi, integer=False):
+    v = body.get(key)
+    if v is None:
+        return default
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not _math.isfinite(v):
+        raise _ApiError(400, f"'{key}' must be a number.", param=key)
+    if integer:
+        if int(v) != v:
+            raise _ApiError(400, f"'{key}' must be an integer.", param=key)
+        v = int(v)
+    if v < lo or v > hi:
+        raise _ApiError(400, f"'{key}' must be between {lo} and {hi}.", param=key)
+    return v
+
+
+def _openai_parse(body):
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        raise _ApiError(400, "'messages' must be a non-empty array.", param="messages")
+    stream = body.get("stream", False)
+    if stream is None:
+        stream = False
+    if not isinstance(stream, bool):
+        raise _ApiError(400, "'stream' must be a boolean.", param="stream")
+    if body.get("n") not in (None, 1):
+        raise _ApiError(400, "Only n=1 is supported.", param="n")
+    settings = dict(store["settings"])
+    temperature = _openai_number(body, "temperature", float(settings.get("temperature", 0.7)), 0, 2)
+    key = "max_completion_tokens" if body.get("max_completion_tokens") is not None else "max_tokens"
+    max_tokens = _openai_number(body, key, int(settings.get("max_new_tokens", 2048)), 1, 131072, integer=True)
+    top_p = _openai_number(body, "top_p", float(settings.get("top_p", 0.85)), 0, 1)
+    stop = body.get("stop")
+    if stop is None:
+        stops = []
+    elif isinstance(stop, str):
+        stops = [stop] if stop else []
+    elif isinstance(stop, list) and all(isinstance(x, str) for x in stop):
+        stops = [x for x in stop if x]
+    else:
+        raise _ApiError(400, "'stop' must be a string or an array of strings.", param="stop")
+
+    out = []
+    has_images = False
+    for m in messages:
+        if not isinstance(m, dict):
+            raise _ApiError(400, "Each message must be an object.", param="messages")
+        role = m.get("role")
+        if role not in ("system", "developer", "user", "assistant", "tool", "function"):
+            raise _ApiError(400, f"Unsupported message role: {role}", param="messages")
+        content = m.get("content")
+        msg = {"role": "system" if role == "developer" else role}
+        if content is None:
+            msg["content"] = None if m.get("tool_calls") else ""
+        elif isinstance(content, str):
+            msg["content"] = content
+        elif isinstance(content, list):
+            parts = []
+            for p in content:
+                if not isinstance(p, dict):
+                    raise _ApiError(400, "Content parts must be objects.", param="messages")
+                typ = p.get("type")
+                if typ in ("text", "input_text"):
+                    if not isinstance(p.get("text"), str):
+                        raise _ApiError(400, "Text part must contain text.", param="messages")
+                    parts.append({"type": "text", "text": p["text"]})
+                elif typ == "image_url":
+                    parts.append({"type": "image_url", "image_url": {"url": _openai_image_url(p)}})
+                    has_images = True
+                else:
+                    raise _ApiError(400, f"Unsupported content part type: {typ}", param="messages")
+            if any(p["type"] == "image_url" for p in parts):
+                msg["content"] = parts
+            else:
+                msg["content"] = "\n".join(p["text"] for p in parts)
+        else:
+            raise _ApiError(400, "Message content must be a string or an array.", param="messages")
+        for k in ("name", "tool_calls", "tool_call_id", "function_call"):
+            if k in m:
+                msg[k] = m[k]
+        out.append(msg)
+
+    payload = {
+        "messages": out,
+        "stream": stream,
+        "temperature": temperature,
+        "top_p": top_p,
+        "max_tokens": max_tokens,
+    }
+    if stops:
+        payload["stop"] = stops
+    for k in ("tools", "tool_choice", "parallel_tool_calls", "response_format", "seed",
+              "frequency_penalty", "presence_penalty", "stream_options", "chat_template_kwargs"):
+        if body.get(k) is not None:
+            payload[k] = body[k]
+    return payload, has_images
+
+
+def _openai_transformers(payload, cancel):
+    """Generate from the Transformers backend, yielding text pieces and a final metadata dict."""
+    from transformers import TextIteratorStreamer, StoppingCriteria, StoppingCriteriaList
+
+    msgs = []
+    for m in payload["messages"]:
+        content = m.get("content")
+        if isinstance(content, list):
+            raise _ApiError(400, "The Transformers backend does not support images. Use a Vision GGUF model.")
+        text = content or ""
+        if m.get("tool_calls"):
+            text += "\n" + json.dumps(m["tool_calls"], ensure_ascii=False)
+        role = m["role"]
+        if role in ("tool", "function"):
+            role = "user"
+            text = "[Tool result]\n" + text
+        msgs.append({"role": role, "content": text})
+    if payload.get("tools"):
+        tool_text = "Available tools:\n" + json.dumps(payload["tools"], ensure_ascii=False)
+        if msgs and msgs[0]["role"] == "system":
+            msgs[0]["content"] += "\n\n" + tool_text
+        else:
+            msgs.insert(0, {"role": "system", "content": tool_text})
+
+    inputs = tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt", return_dict=True).to(model.device)
+    prompt_len = int(inputs["input_ids"].shape[-1])
+    max_new = int(payload["max_tokens"])
+    stops = payload.get("stop") or []
+    flags = {"stop": False}
+
+    class StopFlag(StoppingCriteria):
+        def __call__(self, input_ids, scores, **kwargs):
+            if cancel.is_set() or stop_event.is_set():
+                return True
+            if stops:
+                tail = tok.decode(input_ids[0, prompt_len:], skip_special_tokens=True)
+                if any(s in tail for s in stops):
+                    flags["stop"] = True
+                    return True
+            return False
+
+    streamer = TextIteratorStreamer(tok, skip_prompt=True, skip_special_tokens=True, timeout=600)
+    eos = getattr(model.generation_config, "eos_token_id", None)
+    if eos is None:
+        eos = tok.eos_token_id
+    kwargs = dict(max_new_tokens=max_new, streamer=streamer,
+                  stopping_criteria=StoppingCriteriaList([StopFlag()]),
+                  pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
+                  eos_token_id=eos,
+                  repetition_penalty=float(store["settings"].get("repetition_penalty", 1.0)),
+                  use_cache=True)
+    temperature = float(payload["temperature"])
+    if temperature > 0.01:
+        kwargs.update(do_sample=True, temperature=temperature,
+                      top_p=float(payload["top_p"]) or 1.0,
+                      top_k=int(store["settings"].get("top_k", 20)))
+    else:
+        kwargs.update(do_sample=False)
+    result = {"error": None, "ids": []}
+
+    def run():
+        try:
+            with torch.inference_mode():
+                generated = model.generate(**inputs, **kwargs)
+            result["ids"] = generated[0, prompt_len:].tolist()
+        except Exception as e:
+            result["error"] = e
+            log("OpenAI API Transformers error:\n" + traceback.format_exc())
+        finally:
+            try:
+                streamer.end()
+            except Exception:
+                pass
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    pending = ""
+    stopped = False
+    hold = max([len(s) for s in stops] or [1]) - 1
+    try:
+        for piece in streamer:
+            if not piece:
+                continue
+            pending += piece
+            positions = [pending.find(s) for s in stops if s in pending]
+            if positions:
+                cut = min(positions)
+                if cut:
+                    yield {"text": pending[:cut]}
+                pending = ""
+                stopped = True
+                break
+            if len(pending) > hold:
+                emit = pending[:len(pending) - hold] if hold else pending
+                pending = pending[len(emit):]
+                if emit:
+                    yield {"text": emit}
+        if pending and not stopped:
+            yield {"text": pending}
+    finally:
+        if th.is_alive():
+            cancel.set()
+        th.join()
+    if result["error"] is not None:
+        raise result["error"]
+    ids = result["ids"]
+    eos_ids = set(eos if isinstance(eos, (list, tuple)) else [eos])
+    finish = "length" if len(ids) >= max_new and not stopped and not flags["stop"] and (not ids or ids[-1] not in eos_ids) else "stop"
+    yield {"final": True, "finish_reason": finish,
+           "usage": {"prompt_tokens": prompt_len, "completion_tokens": len(ids),
+                     "total_tokens": prompt_len + len(ids)}}
+
+
+# ---------------------------------------------------------------- Piper offline TTS
+import hashlib as _hashlib
+import importlib.util as _importlib_util
+import tempfile as _tempfile
+import wave as _wave
+import zipfile as _zipfile
+
+_TTS_VOICES = {
+    "ru": {
+        "id": "ru_RU-irina-medium",
+        "path": "ru/ru_RU/irina/medium/ru_RU-irina-medium",
+        "size": 63221984,
+        "sha256": "4b728cb782e535c3042df35a7f29c08a720e72ceb3ad681d5bc786db4011fadd",
+    },
+    "en": {
+        "id": "en_US-lessac-medium",
+        "path": "en/en_US/lessac/medium/en_US-lessac-medium",
+        "size": 63201294,
+        "sha256": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f",
+    },
+}
+_PIPER_PACKAGE = "piper-tts==1.9.2"
+_tts_lock = threading.Lock()
+_tts_state = {"state": "idle", "message": "", "downloaded": 0, "total": 0, "lang": ""}
+
+
+def _tts_dir():
+    d = os.path.join(_models_dir(), "tts")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _tts_console_python():
+    exe = sys.executable
+    if os.name == "nt" and os.path.basename(exe).lower() == "pythonw.exe":
+        alt = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.isfile(alt):
+            return alt
+    return exe
+
+
+def _piper_python_dir():
+    return os.path.join(_models_dir(), "tts", "piper-python")
+
+
+def _find_piper():
+    local = _piper_python_dir()
+    if os.path.isfile(os.path.join(local, "piper_tts", "__init__.py")) or os.path.isfile(os.path.join(local, "piper", "__init__.py")):
+        return {"kind": "python", "path": _tts_console_python(), "lib": local}
+    try:
+        if _importlib_util.find_spec("piper_tts") is not None or _importlib_util.find_spec("piper") is not None:
+            return {"kind": "python", "path": _tts_console_python(), "lib": ""}
+    except Exception:
+        pass
+    return None
+
+
+def _tts_voice_files(lang):
+    base = os.path.join(_models_dir(), "tts", _TTS_VOICES[lang]["id"] + ".onnx")
+    return base, base + ".json"
+
+
+def _tts_voice_ready(lang):
+    model_path, cfg = _tts_voice_files(lang)
+    try:
+        return (os.path.isfile(model_path) and os.path.getsize(model_path) == _TTS_VOICES[lang]["size"]
+                and os.path.isfile(cfg) and os.path.getsize(cfg) > 0)
+    except OSError:
+        return False
+
+
+def _tts_can_autoinstall():
+    try:
+        if _importlib_util.find_spec("pip") is not None or _importlib_util.find_spec("ensurepip") is not None:
+            return True
+    except Exception:
+        pass
+    return bool(shutil.which("uv"))
+
+
+def tts_status():
+    engine = _find_piper()
+    voices = {}
+    for lang, v in _TTS_VOICES.items():
+        voices[lang] = {"id": v["id"], "downloaded": _tts_voice_ready(lang), "size": v["size"]}
+    can_install = bool(engine) or _tts_can_autoinstall()
+    return {
+        "ok": True,
+        "installed": bool(engine),
+        "available": can_install,
+        "engine": "piper" if engine else ("browser" if not can_install else "piper"),
+        "engine_type": engine["kind"] if engine else None,
+        "device": "cpu",
+        "vram_mb": 0,
+        "fallback": "browser",
+        "voices": voices,
+        "downloaded_voices": [v["id"] for v in voices.values() if v["downloaded"]],
+        "progress": dict(_tts_state),
+    }
+
+
+def _tts_download(url, dest, expected_size=None, sha256=None):
+    tmp = dest + ".part"
+    h = _hashlib.sha256()
+    done = 0
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": f"qwen3-desktop-chat/{APP_VERSION}"})
+        with urllib.request.urlopen(req, timeout=30) as r, open(tmp, "wb") as f:
+            total = int(r.headers.get("Content-Length") or expected_size or 0)
+            _tts_state.update(downloaded=0, total=total)
+            while True:
+                chunk = r.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                _tts_state["downloaded"] = done
+        if done == 0:
+            raise RuntimeError("Скачан пустой файл")
+        if expected_size and done != expected_size:
+            raise RuntimeError("Файл скачан не полностью")
+        if sha256 and h.hexdigest() != sha256:
+            raise RuntimeError("Контрольная сумма скачанного файла не совпадает")
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _ensure_piper():
+    engine = _find_piper()
+    if engine:
+        return engine
+    if not _tts_can_autoinstall():
+        raise RuntimeError("Piper не установлен")
+    d = _tts_dir()
+    py = _tts_console_python()
+    _tts_state.update(state="downloading", message="Устанавливаю Piper...", downloaded=0, total=0)
+    errors = []
+    with _tempfile.TemporaryDirectory(prefix="piper-", dir=d) as staging:
+        target = os.path.join(staging, "lib")
+        commands = []
+        if _importlib_util.find_spec("pip") is not None:
+            commands.append([py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                             "--only-binary=:all:", "--target", target, _PIPER_PACKAGE])
+        uv = shutil.which("uv")
+        if uv:
+            commands.append([uv, "pip", "install", "--python", py, "--only-binary", ":all:",
+                             "--target", target, _PIPER_PACKAGE])
+        if not commands and _importlib_util.find_spec("ensurepip") is not None:
+            boot = subprocess.run([py, "-m", "ensurepip", "--upgrade"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=120, creationflags=_no_window_flags())
+            if boot.returncode == 0:
+                commands.append([py, "-m", "pip", "install", "--disable-pip-version-check", "--no-input",
+                                 "--only-binary=:all:", "--target", target, _PIPER_PACKAGE])
+        installed = False
+        for cmd in commands:
+            try:
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      timeout=600, creationflags=_no_window_flags())
+                if proc.returncode == 0 and (os.path.isdir(os.path.join(target, "piper_tts")) or os.path.isdir(os.path.join(target, "piper"))):
+                    installed = True
+                    break
+                errors.append(proc.stderr.decode("utf-8", errors="replace")[-500:])
+            except Exception as e:
+                errors.append(str(e))
+        if not installed:
+            raise RuntimeError("Не удалось установить Piper: " + " | ".join(errors))
+        dst = _piper_python_dir()
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        os.replace(target, dst)
+    engine = _find_piper()
+    if not engine:
+        raise RuntimeError("Не удалось установить Piper")
+    return engine
+
+
+def _ensure_tts_voice(lang):
+    if _tts_voice_ready(lang):
+        return _tts_voice_files(lang)
+    v = _TTS_VOICES[lang]
+    _tts_dir()
+    model_path, cfg = _tts_voice_files(lang)
+    base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/" + v["path"]
+    _tts_state.update(state="downloading", message="Скачиваю голос " + v["id"], downloaded=0, total=v["size"], lang=lang)
+    _tts_download(base + ".onnx.json", cfg)
+    with open(cfg, "r", encoding="utf-8") as f:
+        json.load(f)
+    _tts_download(base + ".onnx", model_path, expected_size=v["size"], sha256=v["sha256"])
+    return model_path, cfg
+
+
+def clean_tts_text(text):
+    s = str(text or "")
+    s = re.sub(r"<think>[\s\S]*?</think>", " ", s, flags=re.I)
+    s = re.sub(r"(\x60{3,}|~{3,})[\s\S]*?(?:\1|$)", " ", s)
+    s = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", s)
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"https?://\S+|www\.\S+", " ", s)
+    s = re.sub(r"<[^>]+>", " ", s)
+    s = _html.unescape(s)
+    s = re.sub(r"(?m)^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", " ", s)
+    s = re.sub(r"(?m)^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)", "", s)
+    s = re.sub(r"[\x60*_~#|]", "", s)
+    s = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def detect_tts_lang(text):
+    cyr = len(re.findall(r"[А-Яа-яЁё]", text))
+    lat = len(re.findall(r"[A-Za-z]", text))
+    if cyr and cyr >= lat * 0.5:
+        return "ru"
+    if lat:
+        return "en"
+    return "ru"
+
+
+def synthesize_tts(text, lang="auto"):
+    clean = clean_tts_text(text)
+    if (not clean or not re.search(r"\w", clean)) and (chr(96) * 3 in str(text or "") or "~~~" in str(text or "")):
+        clean = "The answer contains only code." if lang == "en" else "Ответ содержит только код."
+    if not clean or not re.search(r"\w", clean):
+        raise _ApiError(400, "Нет текста для озвучки")
+    if lang in (None, "", "auto"):
+        lang = detect_tts_lang(clean)
+    elif lang in ("ru-RU", "ru_RU"):
+        lang = "ru"
+    elif lang in ("en-US", "en_US"):
+        lang = "en"
+    if lang not in _TTS_VOICES:
+        raise _ApiError(400, "lang must be auto, ru or en")
+    if len(clean) > 12000:
+        cut = clean[:12000]
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        clean = cut[:end + 1] if end > 6000 else cut
+
+    with _tts_lock:
+        try:
+            engine = _ensure_piper()
+            model_path, cfg = _ensure_tts_voice(lang)
+            _tts_state.update(state="synthesizing", message="Синтезирую речь...", lang=lang)
+            with _tempfile.TemporaryDirectory(prefix="qwen-tts-") as td:
+                out = os.path.join(td, "speech.wav")
+                env = dict(os.environ)
+                env["CUDA_VISIBLE_DEVICES"] = ""
+                env["PYTHONIOENCODING"] = "utf-8"
+                if engine.get("lib"):
+                    env["PYTHONPATH"] = engine["lib"]
+                script = (
+                    "import sys,wave,warnings\n"
+                    "warnings.filterwarnings('ignore')\n"
+                    "try:\n"
+                    " from piper_tts import PiperVoice\n"
+                    "except ImportError:\n"
+                    " from piper import PiperVoice\n"
+                    "v=PiperVoice.load(sys.argv[1],config_path=sys.argv[2],use_cuda=False)\n"
+                    "t=sys.stdin.buffer.read().decode('utf-8')\n"
+                    "with wave.open(sys.argv[3],'wb') as w:\n"
+                    "  v.synthesize_wav(t,w) if hasattr(v,'synthesize_wav') else v.synthesize(t,w)\n"
+                )
+                cmd = [engine["path"], "-c", script, model_path, cfg, out]
+                cwd = td
+                proc = subprocess.run(cmd, input=(clean + "\n").encode("utf-8"),
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      cwd=cwd, env=env, timeout=180,
+                                      creationflags=_no_window_flags())
+                if proc.returncode != 0 or not os.path.isfile(out):
+                    err = proc.stderr.decode("utf-8", errors="replace")[-500:]
+                    raise RuntimeError(f"Piper завершился с ошибкой ({proc.returncode}): {err}")
+                with open(out, "rb") as f:
+                    wav = f.read()
+                if len(wav) <= 44 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+                    raise RuntimeError("Piper не создал аудио")
+            _tts_state.update(state="idle", message="", downloaded=0, total=0, lang=lang)
+            return wav, lang
+        except Exception as e:
+            _tts_state.update(state="error", message=str(e)[:300], lang=lang)
+            raise
+
+
+class OpenAIAndTtsMixin:
+    def _api_error(self, status, message, code="invalid_request_error", param=None):
+        typ = "invalid_request_error" if status < 500 else "server_error"
+        self._send(status, {"error": {"message": message, "type": typ, "param": param, "code": code}})
+
+    def _read_api_json(self, limit=40 * 1024 * 1024):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.close_connection = True
+            raise _ApiError(400, "Invalid Content-Length.")
+        if n <= 0:
+            raise _ApiError(400, "Request body must be a JSON object.")
+        if n > limit:
+            self.close_connection = True
+            raise _ApiError(413, "Request body is too large.")
+        raw = self.rfile.read(n)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise _ApiError(400, "Invalid JSON body.")
+        if not isinstance(body, dict):
+            raise _ApiError(400, "Request body must be a JSON object.")
+        return body
+
+    def do_OPTIONS(self):
+        path = urlparse(self.path).path
+        if path == "/v1" or path.startswith("/v1/"):
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self._send(404, {"error": "not found"})
+
+    def handle_tts(self):
+        try:
+            body = self._read_api_json(limit=1024 * 1024)
+            text = body.get("text")
+            if not isinstance(text, str):
+                raise _ApiError(400, "'text' must be a string.")
+            lang = body.get("lang", "auto")
+            if lang is not None and not isinstance(lang, str):
+                raise _ApiError(400, "lang must be auto, ru or en")
+            wav, used = synthesize_tts(text, lang or "auto")
+        except _ApiError as e:
+            self._send(e.status, {"ok": False, "error": e.message})
+            return
+        except Exception as e:
+            log(f"TTS error: {e}")
+            self._send(503, {"ok": False, "error": str(e), "fallback": "browser"})
+            return
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(wav)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-TTS-Language", used)
+            self.send_header("X-TTS-Engine", "piper")
+            self.end_headers()
+            self.wfile.write(wav)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+    def handle_openai_chat(self):
+        try:
+            body = self._read_api_json()
+            payload, has_images = _openai_parse(body)
+            target = _openai_resolve_model(body.get("model"))
+        except _ApiError as e:
+            self._api_error(e.status, e.message, e.code, e.param)
+            return
+
+        touch()
+        deadline = time.time() + 120
+        if not _openai_serial.acquire(timeout=120):
+            self._api_error(429, "The model is busy. Try again later.", "model_busy")
+            return
+        acquired = False
+        reserved = False
+        started = False
+        cancel = threading.Event()
+        try:
+            while True:
+                with model_lock:
+                    with state_lock:
+                        st = state["status"]
+                    busy = gen_lock.locked() or _pending_gen["n"] > 0 or st == "loading"
+                    if not busy:
+                        if target is None and has_images and not active_model_info().get("vision"):
+                            vision = next((m for m in discover_models() if m["available"] and m.get("vision")), None)
+                            if vision:
+                                target = vision["id"]
+                        if target and target != selected_model_id():
+                            ok, msg, code = switch_model(target)
+                            if not ok:
+                                raise _ApiError(code if code in (404, 409) else 503, msg)
+                        _pending_gen["n"] += 1
+                        reserved = True
+                        break
+                if time.time() > deadline:
+                    raise _ApiError(429, "The model is busy. Try again later.", "model_busy")
+                time.sleep(0.1)
+
+            if not ensure_loaded():
+                raise _ApiError(503, state.get("message") or "Model failed to load.", "model_unavailable")
+            with model_lock:
+                acquired = gen_lock.acquire(blocking=False)
+                _pending_gen["n"] -= 1
+                reserved = False
+            if not acquired:
+                raise _ApiError(429, "The model is busy. Try again later.", "model_busy")
+
+            stop_event.clear()
+            info = active_model_info()
+            mid = info["id"]
+            if has_images and not (active_backend == "llamacpp" and info.get("vision")):
+                raise _ApiError(400, f"Model '{mid}' does not support images. Select a Vision model.", param="messages")
+            payload["model"] = mid
+            cid = "chatcmpl-" + uuid.uuid4().hex
+            created = int(time.time())
+            stream = bool(payload["stream"])
+
+            def release():
+                nonlocal acquired
+                if acquired:
+                    acquired = False
+                    touch()
+                    gen_lock.release()
+
+            def chunk(delta, finish=None):
+                return {"id": cid, "object": "chat.completion.chunk", "created": created, "model": mid,
+                        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+            def start_stream():
+                nonlocal started
+                self._sse_start()
+                started = True
+
+            def done_stream():
+                release()
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+
+            if active_backend == "llamacpp":
+                req = urllib.request.Request(
+                    f"http://{HOST}:{PORT + 1}/v1/chat/completions",
+                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    resp = urllib.request.urlopen(req, timeout=600)
+                except urllib.error.HTTPError as e:
+                    raw = e.read().decode("utf-8", errors="replace")
+                    message = raw
+                    try:
+                        err = json.loads(raw).get("error")
+                        message = err.get("message", str(err)) if isinstance(err, dict) else str(err or raw)
+                    except Exception:
+                        pass
+                    raise _ApiError(e.code if 400 <= e.code < 500 else 502, message or "llama-server error")
+                with resp:
+                    if not stream:
+                        result = json.loads(resp.read().decode("utf-8"))
+                        result["object"] = "chat.completion"
+                        result["model"] = mid
+                        result.setdefault("id", cid)
+                        result.setdefault("created", created)
+                        release()
+                        self._send(200, result)
+                    else:
+                        start_stream()
+                        finished = False
+                        for raw in resp:
+                            if stop_event.is_set():
+                                break
+                            line = raw.decode("utf-8", errors="replace").strip()
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                finished = True
+                                break
+                            try:
+                                ev = json.loads(data)
+                            except Exception:
+                                continue
+                            if isinstance(ev, dict):
+                                ev["model"] = mid
+                            self._sse(ev)
+                            touch()
+                        if not finished and stop_event.is_set():
+                            self._sse(chunk({}, "stop"))
+                        done_stream()
+            else:
+                gen = _openai_transformers(payload, cancel)
+                try:
+                    if stream:
+                        # Pull the first event before sending headers so setup errors remain JSON errors.
+                        first = next(gen, None)
+                        start_stream()
+                        self._sse(chunk({"role": "assistant", "content": ""}))
+                        ev = first
+                        final = {"finish_reason": "stop", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+                        while ev is not None:
+                            if ev.get("final"):
+                                final = ev
+                                break
+                            self._sse(chunk({"content": ev["text"]}))
+                            touch()
+                            ev = next(gen, None)
+                        self._sse(chunk({}, final["finish_reason"]))
+                        opts = payload.get("stream_options") or {}
+                        if isinstance(opts, dict) and opts.get("include_usage"):
+                            self._sse({"id": cid, "object": "chat.completion.chunk", "created": created,
+                                       "model": mid, "choices": [], "usage": final["usage"]})
+                        gen.close()
+                        done_stream()
+                    else:
+                        parts = []
+                        final = {"finish_reason": "stop", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+                        for ev in gen:
+                            if ev.get("final"):
+                                final = ev
+                            else:
+                                parts.append(ev["text"])
+                        result = {"id": cid, "object": "chat.completion", "created": created, "model": mid,
+                                  "choices": [{"index": 0, "message": {"role": "assistant", "content": "".join(parts)},
+                                               "finish_reason": final["finish_reason"]}],
+                                  "usage": final["usage"]}
+                        release()
+                        self._send(200, result)
+                finally:
+                    gen.close()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            cancel.set()
+            self.close_connection = True
+        except Exception as e:
+            cancel.set()
+            if isinstance(e, _ApiError):
+                status, message, code, param = e.status, e.message, e.code, e.param
+            else:
+                log("OpenAI API error:\n" + traceback.format_exc())
+                status, message, code, param = 500, str(e), "internal_error", None
+            if acquired:
+                acquired = False
+                gen_lock.release()
+            try:
+                if started:
+                    self._sse({"error": {"message": message, "type": "server_error", "param": param, "code": code}})
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                else:
+                    self._api_error(status, message, code, param)
+            except OSError:
+                self.close_connection = True
+        finally:
+            if reserved:
+                with model_lock:
+                    _pending_gen["n"] -= 1
+            if acquired:
+                gen_lock.release()
+            touch()
+            _openai_serial.release()
+
+
+class Handler(OpenAIAndTtsMixin, BaseHTTPRequestHandler):
+    server_version = "QwenChat/1.1"
+
+    def end_headers(self):
+        path = urlparse(getattr(self, "path", "") or "").path
+        if path == "/v1" or path.startswith("/v1/"):
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            requested = self.headers.get("Access-Control-Request-Headers") if getattr(self, "headers", None) else None
+            self.send_header("Access-Control-Allow-Headers", requested or "Content-Type, Authorization, X-Requested-With")
+            self.send_header("Access-Control-Max-Age", "86400")
+            if getattr(self, "headers", None) and self.headers.get("Access-Control-Request-Private-Network"):
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+        super().end_headers()
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -4704,6 +5566,20 @@ class Handler(BaseHTTPRequestHandler):
     # routes
     def do_GET(self):
         path = urlparse(self.path).path
+        if path in ("/v1/models", "/v1/models/"):
+            self._send(200, _openai_models())
+            return
+        if path.startswith("/v1/models/"):
+            mid = unquote(path[len("/v1/models/"):])
+            found = next((m for m in _openai_models()["data"] if m["id"] == mid), None)
+            if found:
+                self._send(200, found)
+            else:
+                self._api_error(404, f"The model '{mid}' does not exist locally.", "model_not_found")
+            return
+        if path == "/api/tts/status":
+            self._send(200, tts_status())
+            return
         if path in ("/", "/index.html"):
             try:
                 with open(UI_FILE, "rb") as f:
@@ -4831,6 +5707,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
+        if path in ("/v1/chat/completions", "/v1/chat/completions/"):
+            self.handle_openai_chat()
+            return
+        if path.startswith("/v1/"):
+            self.close_connection = True
+            self._api_error(404, "Unknown API endpoint.", "not_found")
+            return
+        if path == "/api/tts":
+            self.handle_tts()
+            return
         if path == "/api/chats":
             body = self._json_body()
             pid = (body.get("project_id") or "").strip() or None

@@ -18,3 +18,7 @@ venv/
 *.pth
 .env
 uploads/
+
+installer/output/
+installer/staging/
+*.onnx
