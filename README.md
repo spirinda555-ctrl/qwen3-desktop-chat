@@ -6,7 +6,7 @@
 
 **A lightweight local AI chat for your PC. Runs Qwen3 and other GGUF models offline, with no Docker and no API keys.**
 
-[![v1.3.0](https://img.shields.io/badge/release-v1.3.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.3.0)
+[![v1.4.0](https://img.shields.io/badge/release-v1.4.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.4.0)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 ![Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4.svg)
 [![CUDA / Metal / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Metal%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#hardware-adaptation)
@@ -35,7 +35,7 @@ Qwen3 Desktop Chat puts a fast **llama.cpp (GGUF)** engine, document search, web
 
 Supports Linux (x86_64 and arm64) and macOS (Apple Silicon with Metal; Intel Macs can use Homebrew). **Python 3.11+ is required.**
 
-Download and extract **[qwen3-desktop-chat-v1.3.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-v1.3.0.zip)**, or clone the repository:
+Download and extract **[qwen3-desktop-chat-v1.4.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.4.0/qwen3-desktop-chat-v1.4.0.zip)**, or clone the repository:
 
 ~~~bash
 git clone https://github.com/spirinda555-ctrl/qwen3-desktop-chat.git
@@ -58,7 +58,7 @@ Setup creates a virtual environment, installs the dependencies, downloads a llam
 
 ### Option 1: Windows installer
 
-1. Download **[qwen3-desktop-chat-setup-v1.3.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-setup-v1.3.0.exe)**.
+1. Download **[qwen3-desktop-chat-setup-v1.4.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.4.0/qwen3-desktop-chat-setup-v1.4.0.exe)**.
 2. Run it. The app installs for the current user into %LOCALAPPDATA%\Qwen3-Desktop-Chat and does not require administrator rights.
 3. Leave **Run initial setup now** checked on the last page. Setup detects your GPU, downloads the matching llama.cpp build and downloads Qwen3-4B-Instruct-2507-Q4_K_M.gguf (about 2.5 GB).
 4. Launch **Qwen3-4B Chat** from the desktop or Start menu.
@@ -67,7 +67,7 @@ The installer is not code-signed, so Windows SmartScreen may show a warning.
 
 ### Option 2: ZIP archive
 
-1. Download and extract **[qwen3-desktop-chat-v1.3.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-v1.3.0.zip)**.
+1. Download and extract **[qwen3-desktop-chat-v1.4.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.4.0/qwen3-desktop-chat-v1.4.0.zip)**.
 2. Run **setup.bat**.
 3. Launch the app from the **Qwen3-4B Chat** shortcut or **run-chat-app.bat**.
 
@@ -103,7 +103,26 @@ On Linux and macOS, use .venv/bin/pip and .venv/bin/python. PyTorch and Transfor
 - **Markdown export:** save a conversation with its date, model, questions and answers as a .md file.
 - **OpenAI-compatible API:** connect VS Code, Obsidian and other local clients.
 - **One-click updates:** checks GitHub Releases and updates the app while preserving chats, projects and models.
-- **17 built-in skills**, plus a system tray and the **Ctrl+Alt+Q** hotkey on Windows.
+- **25 built-in skills**, plus a system tray and the **Ctrl+Alt+Q** hotkey on Windows.
+
+## Skills
+
+Open **Skills** in the header to enable, disable, pin or edit a skill. With automatic selection enabled, the app chooses up to two matching skills for each message. Pinned skills apply to every message. The skills used appear below each answer.
+
+Version 1.4.0 adds eight skills:
+
+| Skill | Purpose |
+|---|---|
+| [frontend-design](skills/frontend-design.md) | Distinctive website and interface design |
+| [security-guidance](skills/security-guidance.md) | Defensive security review and detection of leaked secrets |
+| [superpowers](skills/superpowers.md) | Planning, test-driven development, debugging and verification |
+| [context7-docs](skills/context7-docs.md) | Answers based on official documentation; enable **Web search** to retrieve current sources |
+| [playwright-qa](skills/playwright-qa.md) | Writing automated browser tests with Playwright |
+| [scrolltide-ai-studio](skills/scrolltide-ai-studio.md) | Scroll-driven websites, pinned scenes and parallax |
+| [visualize](skills/visualize.md) | Interactive HTML, SVG and Canvas visualizations |
+| [shorts-studio](skills/shorts-studio.md) | Vertical videos: captions, 3D cartoons, Minecraft scripts and Minecraft stories |
+
+Skills are instructions for the local model. They do not install the corresponding external tools or give the model permission to run code. To add your own skill, click **+ New skill**, or copy an existing Markdown file in the skills/ directory, give it a unique name and edit its front matter and instructions. Keep instructions under 1600 characters so the model receives the complete skill.
 
 ## OpenAI-compatible API
 
@@ -151,6 +170,17 @@ python installer/build.py
 ~~~
 
 Requires NSIS (makensis). The script creates both the installer and the ZIP archive in the installer output directory.
+
+## Changelog
+
+### v1.4.0
+
+- Added eight built-in skills for design, security review, planned development, documentation lookup, browser testing, visualizations and short videos, bringing the total to 25.
+- Added English and Russian names and descriptions for all new skills.
+
+### v1.3.0
+
+- Added Linux and macOS support and search across all chats.
 
 ## License
 

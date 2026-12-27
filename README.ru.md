@@ -6,7 +6,7 @@
 
 **Лёгкий локальный ИИ-чат для вашего ПК. Запускает Qwen3 и другие GGUF-модели без интернета, Docker и API-ключей.**
 
-[![v1.3.0](https://img.shields.io/badge/release-v1.3.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.3.0)
+[![v1.4.0](https://img.shields.io/badge/release-v1.4.0-blue.svg)](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/tag/v1.4.0)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
 ![Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4.svg)
 [![CUDA / Metal / Vulkan / CPU](https://img.shields.io/badge/CUDA%20%2F%20Metal%20%2F%20Vulkan%20%2F%20CPU-76B900?logo=nvidia&logoColor=white)](#автоадаптация-под-железо)
@@ -35,7 +35,7 @@ Qwen3 Desktop Chat объединяет в одном простом прило�
 
 Поддерживаются Linux (x86_64 и arm64) и macOS (Apple Silicon с Metal; на Intel Mac можно использовать Homebrew). **Требуется Python 3.11+.**
 
-Скачайте и распакуйте **[qwen3-desktop-chat-v1.3.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-v1.3.0.zip)** или клонируйте репозиторий:
+Скачайте и распакуйте **[qwen3-desktop-chat-v1.4.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.4.0/qwen3-desktop-chat-v1.4.0.zip)** или клонируйте репозиторий:
 
 ~~~bash
 git clone https://github.com/spirinda555-ctrl/qwen3-desktop-chat.git
@@ -58,7 +58,7 @@ cd qwen3-desktop-chat
 
 ### Вариант 1: установщик для Windows
 
-1. Скачайте **[qwen3-desktop-chat-setup-v1.3.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-setup-v1.3.0.exe)**.
+1. Скачайте **[qwen3-desktop-chat-setup-v1.4.0.exe](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.4.0/qwen3-desktop-chat-setup-v1.4.0.exe)**.
 2. Запустите его. Приложение установится для текущего пользователя в %LOCALAPPDATA%\Qwen3-Desktop-Chat без прав администратора.
 3. На последней странице оставьте отмеченным **Run initial setup now**. Программа настройки определит видеокарту, скачает подходящую сборку llama.cpp и загрузит Qwen3-4B-Instruct-2507-Q4_K_M.gguf (около 2,5 ГБ).
 4. Запустите **Qwen3-4B Chat** с рабочего стола или из меню «Пуск».
@@ -67,7 +67,7 @@ cd qwen3-desktop-chat
 
 ### Вариант 2: ZIP-архив
 
-1. Скачайте и распакуйте **[qwen3-desktop-chat-v1.3.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.3.0/qwen3-desktop-chat-v1.3.0.zip)**.
+1. Скачайте и распакуйте **[qwen3-desktop-chat-v1.4.0.zip](https://github.com/spirinda555-ctrl/qwen3-desktop-chat/releases/download/v1.4.0/qwen3-desktop-chat-v1.4.0.zip)**.
 2. Запустите **setup.bat**.
 3. Запустите приложение через ярлык **Qwen3-4B Chat** или файл **run-chat-app.bat**.
 
@@ -103,7 +103,26 @@ python qwen_app.py
 - **Экспорт в Markdown:** сохранение диалога в файл .md с датой, моделью, вопросами и ответами.
 - **OpenAI-совместимый API:** подключение VS Code, Obsidian и других локальных клиентов.
 - **Обновление в один клик:** проверка GitHub Releases и обновление приложения с сохранением чатов, проектов и моделей.
-- **17 встроенных навыков**, системный трей и горячая клавиша **Ctrl+Alt+Q**.
+- **25 встроенных навыков**, системный трей и горячая клавиша **Ctrl+Alt+Q**.
+
+## Навыки
+
+Откройте **Навыки** в верхней панели, чтобы включить, отключить, закрепить или изменить навык. При включённом автоподборе приложение выбирает до двух подходящих навыков для каждого сообщения. Закреплённые навыки действуют для всех сообщений. Использованные навыки отображаются под ответом.
+
+В версии 1.4.0 добавлено восемь навыков:
+
+| Навык | Назначение |
+|---|---|
+| [frontend-design](skills/frontend-design.md) | Самобытный дизайн сайтов и интерфейсов |
+| [security-guidance](skills/security-guidance.md) | Защитная проверка безопасности и поиск утечек секретов |
+| [superpowers](skills/superpowers.md) | Планирование, разработка через тестирование, отладка и проверка |
+| [context7-docs](skills/context7-docs.md) | Ответы по официальной документации; включите **Поиск в сети**, чтобы получить актуальные источники |
+| [playwright-qa](skills/playwright-qa.md) | Написание автоматических браузерных тестов на Playwright |
+| [scrolltide-ai-studio](skills/scrolltide-ai-studio.md) | Сайты с анимацией прокрутки, закреплёнными сценами и параллаксом |
+| [visualize](skills/visualize.md) | Интерактивные визуализации на HTML, SVG и Canvas |
+| [shorts-studio](skills/shorts-studio.md) | Вертикальные видео: субтитры, 3D-мультфильмы, сценарии и истории в Minecraft |
+
+Навыки задают инструкции локальной модели. Они не устанавливают соответствующие внешние инструменты и не дают модели права запускать код. Чтобы добавить свой навык, нажмите **+ Новый навык** или скопируйте существующий Markdown-файл в папке skills/, задайте уникальное имя и измените метаданные и инструкции. Сохраняйте длину инструкций до 1600 символов, чтобы модель получила навык целиком.
 
 ## OpenAI-совместимый API
 
@@ -151,6 +170,17 @@ python installer/build.py
 ~~~
 
 Требуется NSIS (makensis). Скрипт создаёт установщик и ZIP-архив в выходной папке сборки.
+
+## История изменений
+
+### v1.4.0
+
+- Добавлены восемь встроенных навыков для дизайна, проверки безопасности, разработки по плану, поиска документации, тестирования в браузере, визуализаций и коротких видео. Всего теперь 25 навыков.
+- Названия и описания новых навыков доступны на русском и английском языках.
+
+### v1.3.0
+
+- Добавлены поддержка Linux и macOS и поиск по всем чатам.
 
 ## Лицензия
 

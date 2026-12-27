@@ -33,7 +33,7 @@ from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, quote_plus, parse_qs, unquote
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 GITHUB_REPO = "spirinda555-ctrl/qwen3-desktop-chat"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 HERETIC_MODEL_PATH = os.path.join(BASE_DIR, "models", "Qwen3-4B-Instruct-2507-heretic")

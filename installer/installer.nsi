@@ -5,11 +5,11 @@ Unicode true
   !define STAGEDIR "..\installer\staging"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "..\installer\qwen3-desktop-chat-setup-v1.3.0.exe"
+  !define OUTFILE "..\installer\qwen3-desktop-chat-setup-v1.4.0.exe"
 !endif
 
 !define APPNAME "Qwen3 Desktop Chat"
-!define VERSION "1.3.0"
+!define VERSION "1.4.0"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Qwen3-Desktop-Chat"
 
 Name "${APPNAME} ${VERSION}"
@@ -19,7 +19,7 @@ InstallDirRegKey HKCU "${UNINSTKEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "1.3.0.0"
+VIProductVersion "1.4.0.0"
 VIAddVersionKey "ProductName" "${APPNAME}"
 VIAddVersionKey "FileDescription" "${APPNAME} Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"

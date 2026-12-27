@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 ROOT_FILES = [
     ".gitignore", "LICENSE", "README.md", "README.ru.md",
     "launch_qwen_app.vbs", "qwen_app.ico", "qwen_app.py", "qwen_ui.html",
